@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { emptyLine, LineItemsEditor, type Line } from '../components/LineItems';
 import { RequisitionBanner, useRequisition } from '../components/FromRequisition';
-import { Badge, Button, Card, Field, Input, KV, Modal, PageHeader, Pager, SearchBox, Select, Spinner, Stat, Status, Table, Tabs, Textarea } from '../components/ui';
+import { Badge, Button, Card, cx, Field, Input, KV, Modal, PageHeader, Pager, SearchBox, Select, Spinner, Stat, Status, Table, Tabs, Textarea } from '../components/ui';
 import { api, openPdf } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, inr, inrShort, label, money, toInputDate } from '../lib/format';
@@ -138,6 +138,7 @@ export function InvoiceDetail() {
         actions={<>
           <Button icon={<FileDown className="size-4" />} onClick={() => openPdf(`/invoices/${inv.id}/pdf`)}>PDF</Button>
           {inv.status !== 'DRAFT' && <Button icon={<Mail className="size-4" />} onClick={() => setMail({ to: inv.client.email ?? '', message: '' })}>Email</Button>}
+          {inv.status === 'DRAFT' && inv.type === 'RUNNING_BILL' && inv.orderId && can('invoices:create') && <EditRaQuantities inv={inv} />}
           {inv.status === 'DRAFT' && can('invoices:edit') && <Button variant="danger" loading={del.isPending} onClick={() => confirm('Delete this draft?') && del.mutate(undefined)}>Delete draft</Button>}
           {inv.status === 'DRAFT' && can('invoices:create') && <Button variant="primary" loading={issue.isPending} onClick={() => issue.mutate(undefined)}>Issue invoice</Button>}
           {['ISSUED', 'PARTIALLY_PAID'].includes(inv.status) && can('payments:create') && <Button variant="success" onClick={() => setPay({ amount: balance, tdsAmount: 0, mode: 'NEFT', reference: '', date: toInputDate(new Date()) })}>Record payment</Button>}
@@ -247,4 +248,41 @@ function DraftLineHsn({ invoiceId, line }: { invoiceId: string; line: any }) {
     try { await api(`/invoices/${invoiceId}/items/${line.id}`, { method: 'PATCH', body: { hsnSac: v || null, altDescription: line.altDescription, useAltDescription: line.useAltDescription } }); await qc.invalidateQueries({ queryKey: [`/invoices/${invoiceId}`] }); }
     catch (e) { toast.error((e as Error).message); }
   }} />;
+}
+
+/** Draft RA bill (also one from an uploaded RA sheet): change the quantity billed per line and stage, or add lines still billable. */
+function EditRaQuantities({ inv }: { inv: any }) {
+  const [open, setOpen] = useState(false);
+  type BL = { orderItemId: string; description: string; unit: string; rate: number; stages: { stage: string; percent: number; billedQty: number; billableQty: number }[] };
+  const billing = useGet<{ lines: BL[] }>(open ? `/orders/${inv.orderId}/billing` : null);
+  const onBill = useMemo(() => new Map<string, number>(inv.items.filter((l: any) => l.orderItemId && l.milestone).map((l: any) => [`${l.orderItemId}|${l.milestone}`, Number(l.qty)])), [inv.items]);
+  const [q, setQ] = useState<Record<string, number>>({});
+  const rows = useMemo(() => (billing.data?.lines ?? []).flatMap((l) => l.stages.filter((s) => s.percent > 0).map((s) => {
+    const k = `${l.orderItemId}|${s.stage}`;
+    const cur = onBill.get(k) ?? 0;
+    // the draft itself counts as billed on the order: what it holds can be billed again here
+    return { k, l, s, cur, max: Math.round((s.billableQty + cur) * 1000) / 1000 };
+  })).filter((r) => r.cur > 0 || r.max > 0), [billing.data, onBill]);
+  const val = (k: string, cur: number) => (q[k] ?? cur);
+  const save = useAction(() => api(`/invoices/${inv.id}/lines`, { method: 'PUT', body: { lines: rows.map((r) => ({ orderItemId: r.l.orderItemId, stage: r.s.stage, qty: val(r.k, r.cur) })).filter((x) => x.qty > 0) } }),
+    { success: 'Quantities updated', invalidate: [['/invoices'], ['/orders']], onSuccess: () => { setOpen(false); setQ({}); } });
+  const over = rows.filter((r) => val(r.k, r.cur) > r.max + 1e-9);
+  return <>
+    <Button onClick={() => setOpen(true)}>Edit quantities</Button>
+    <Modal open={open} onClose={() => setOpen(false)} title="Edit quantities on this draft RA bill" wide
+      footer={<><Button onClick={() => setOpen(false)}>Cancel</Button><Button variant="primary" disabled={over.length > 0} loading={save.isPending} onClick={() => save.mutate(undefined)}>Save</Button></>}>
+      {!billing.data ? <Spinner /> : <>
+        <p className="mb-2 text-sm text-slate-600">Change a quantity, set 0 to take a line off the bill, or enter a quantity on a line not on it yet. The most you can bill is what the order still has left at that stage.</p>
+        <div className="max-h-[60vh] overflow-y-auto"><table className="tbl text-sm">
+          <thead><tr><th>Line</th><th>Stage</th><th className="text-right">Billed elsewhere</th><th className="text-right">Max</th><th className="w-32 text-right">On this bill</th></tr></thead>
+          <tbody>{rows.map((r) => <tr key={r.k} className={r.cur > 0 ? '' : 'text-slate-500'}>
+            <td className="max-w-md">{r.l.description}</td><td>{label(r.s.stage)} {r.s.percent}%</td>
+            <td className="num">{Math.round((r.s.billedQty - r.cur) * 1000) / 1000}</td><td className="num">{r.max} {r.l.unit}</td>
+            <td><Input type="number" min={0} step="any" className={cx('py-1 text-right', val(r.k, r.cur) > r.max + 1e-9 && 'border-red-400')} value={val(r.k, r.cur)} onChange={(e) => setQ({ ...q, [r.k]: Number(e.target.value) })} /></td>
+          </tr>)}</tbody>
+        </table></div>
+        {over.length > 0 && <p className="mt-2 text-sm text-red-600">{over.length} line(s) are more than the order has left to bill.</p>}
+      </>}
+    </Modal>
+  </>;
 }

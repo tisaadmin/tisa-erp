@@ -2452,3 +2452,21 @@ test('Super Admin moves an issued RA bill to another order of the same site; the
   const other = (await ok('admin', 'GET', `/orders?pageSize=200`)).data.find((o: any) => o.siteId && o.siteId !== ctx.site.id && !['CANCELLED', 'MERGED'].includes(o.status));
   if (other) assert.equal((await call('admin', 'POST', `/invoices/${ra.id}/move-to-order`, { orderId: other.id })).status, 400);
 });
+
+test('draft RA bill: quantities can be changed (0 takes a line off), never beyond what the order has left', async () => {
+  const o = await ok('admin', 'POST', '/orders', { clientId: ctx.client.id, siteId: ctx.site.id, paymentTerms: [{ stage: 'DELIVERY', percent: 60 }, { stage: 'INSTALLATION', percent: 40 }],
+    lines: [{ itemId: ctx.cam.id, description: 'Edit qty cam', qty: 10, rate: 1000 }, { itemId: ctx.nvr.id, description: 'Edit qty nvr', qty: 5, rate: 5000 }] });
+  await ok('admin', 'PATCH', `/orders/${o.id}`, { billingBasis: 'CERTIFIED' });
+  const [cam, nvr] = (await ok('admin', 'GET', `/orders/${o.id}`)).items;
+  const d = await ok('accounts', 'POST', '/invoices/running-bill', { orderId: o.id, lines: [{ orderItemId: cam.id, stage: 'DELIVERY', qty: 4 }] });
+  assert.equal((await call('accounts', 'PUT', `/invoices/${d.id}/lines`, { lines: [{ orderItemId: cam.id, stage: 'DELIVERY', qty: 11 }] })).status, 400, 'beyond the order');
+  const e = await ok('accounts', 'PUT', `/invoices/${d.id}/lines`, { lines: [{ orderItemId: cam.id, stage: 'DELIVERY', qty: 10 }, { orderItemId: nvr.id, stage: 'INSTALLATION', qty: 2 }] });
+  assert.equal(e.total > 0, true);
+  const inv = await ok('accounts', 'GET', `/invoices/${d.id}`);
+  assert.equal(inv.items.length, 2); assert.equal(inv.taxable, 10 * 1000 * 0.6 + 2 * 5000 * 0.4);
+  await ok('accounts', 'PUT', `/invoices/${d.id}/lines`, { lines: [{ orderItemId: cam.id, stage: 'DELIVERY', qty: 0 }, { orderItemId: nvr.id, stage: 'INSTALLATION', qty: 3 }] });
+  const inv2 = await ok('accounts', 'GET', `/invoices/${d.id}`);
+  assert.equal(inv2.items.length, 1); assert.equal(inv2.taxable, 3 * 5000 * 0.4);
+  await ok('accounts', 'POST', `/invoices/${d.id}/issue`, {});
+  assert.equal((await call('accounts', 'PUT', `/invoices/${d.id}/lines`, { lines: [{ orderItemId: nvr.id, stage: 'INSTALLATION', qty: 1 }] })).status, 400, 'issued: locked');
+});

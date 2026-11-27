@@ -137,8 +137,8 @@ r.post('/invoices/running-bill', requirePerm('invoices:create'), async (req, res
 });
 
 /** Draft running bill for milestone quantities of an order (shared with the RA-bill sheet import). */
-export async function createRunningBill(tx: Tx, d: z.infer<typeof raSchema>, userId: string) {
-  if (!d.lines?.length && !d.stages?.length) throw badRequest('Pick milestone stages or individual lines to bill');
+/** Price the lines of a running bill against what is still billable on the order. */
+async function buildRaRows(tx: Tx, d: { orderId: string; lines?: { orderItemId: string; stage: MilestoneStage; qty: number }[] | null; stages?: MilestoneStage[] | null }) {
   // lock the order row so two people can't bill the same milestone simultaneously
   await tx.execute(sql`select id from ${salesOrders} where id = ${d.orderId} for update`);
   const { order, lines } = await orderBillingStatus(tx, d.orderId);
@@ -173,6 +173,12 @@ export async function createRunningBill(tx: Tx, d: z.infer<typeof raSchema>, use
   });
   const { lines: calcs, totals: t0 } = calcTotals(rows, ctx.isInterState);
   const totals = inCurrency(t0, order.currency);
+  return { order, ctx, rows, calcs, totals };
+}
+
+export async function createRunningBill(tx: Tx, d: z.infer<typeof raSchema>, userId: string) {
+  if (!d.lines?.length && !d.stages?.length) throw badRequest('Pick milestone stages or individual lines to bill');
+  const { order, ctx, rows, calcs, totals } = await buildRaRows(tx, d);
   const date = d.date ?? new Date();
   const [inv] = await tx.insert(invoices).values({
     // an export order is billed in its currency; the exchange rate is entered on each bill
@@ -184,6 +190,35 @@ export async function createRunningBill(tx: Tx, d: z.infer<typeof raSchema>, use
   await tx.insert(invoiceItems).values(rows.map((row, i) => ({ ...row, invoiceId: inv.id, taxable: calcs[i].taxable, taxAmount: calcs[i].taxAmount, amount: calcs[i].amount })));
   return inv;
 }
+
+/**
+ * Draft running bill (also one made from an uploaded RA sheet): change the quantities billed per line and stage.
+ * 0 takes a line off the bill. Checked again against what is still billable on the order; own wording / HSN on a line stays.
+ */
+r.put('/invoices/:id/lines', requirePerm('invoices:create'), async (req, res) => {
+  const { lines } = z.object({ lines: z.array(z.object({ orderItemId: z.string(), stage: z.enum(STAGES as [MilestoneStage, ...MilestoneStage[]]), qty: z.coerce.number().min(0) })).min(1) }).parse(req.body);
+  const out = await db.transaction(async (tx) => {
+    const inv = await tx.query.invoices.findFirst({ where: eq(invoices.id, req.params.id), with: { items: true } });
+    if (!inv) throw notFound('Invoice');
+    if (inv.status !== 'DRAFT') throw badRequest('Only a draft can be changed — this bill is issued (cancel it and make a new one)');
+    if (inv.type !== 'RUNNING_BILL' || !inv.orderId) throw badRequest('Only a running (RA) bill against an order can be changed here');
+    const keep = lines.filter((l) => l.qty > 0);
+    if (!keep.length) throw badRequest('At least one line needs a quantity — or delete the draft');
+    const own = new Map(inv.items.map((l) => [`${l.orderItemId}|${l.milestone}`, l]));
+    // the draft's own lines must not count as already billed while it is re-priced
+    await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, inv.id));
+    const { rows, calcs, totals } = await buildRaRows(tx, { orderId: inv.orderId, lines: keep });
+    await tx.update(invoices).set({ ...totals }).where(eq(invoices.id, inv.id));
+    await tx.insert(invoiceItems).values(rows.map((row, i) => {
+      const was = own.get(`${row.orderItemId}|${row.milestone}`);
+      return { ...row, invoiceId: inv.id, taxable: calcs[i].taxable, taxAmount: calcs[i].taxAmount, amount: calcs[i].amount,
+        ...(was ? { hsnSac: was.hsnSac ?? row.hsnSac, altDescription: was.altDescription, useAltDescription: was.useAltDescription } : {}) };
+    }));
+    return { id: inv.id, before: inv.items.map((l) => ({ orderItemId: l.orderItemId, stage: l.milestone, qty: l.qty })), after: keep, total: totals.total };
+  });
+  audit(req, 'edit_lines', 'invoice', out.id, { before: out.before, after: out.after });
+  res.json(out);
+});
 
 /** Draft → Issued: assigns the final GST-compliant consecutive number. */
 r.post('/invoices/:id/issue', requirePerm('invoices:create'), async (req, res) => {
