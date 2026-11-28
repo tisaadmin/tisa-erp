@@ -146,7 +146,9 @@ r.get('/purchase-orders/:id', requirePerm('purchase_orders:view'), async (req, r
 });
 
 /** On submit: a PO whose total (incl. GST) is below the small-PO limit goes straight to the purchase team — no approval. */
-async function submitState(total: number) {
+async function submitState(total: number, u: Request['user']): Promise<{ status: string; autoApproved: boolean; approvedById?: string }> {
+  // the Super Admin's own PO needs no one else's approval
+  if (isSuperAdminPerms(u.permissions)) return { status: 'APPROVED', autoApproved: false, approvedById: u.id };
   const limit = (await costingConfig()).poNoApprovalBelow;
   return limit > 0 && total < limit ? { status: 'APPROVED', autoApproved: true } : { status: 'PENDING_APPROVAL', autoApproved: false };
 }
@@ -194,7 +196,7 @@ r.post('/purchase-orders', requirePerm('purchase_orders:create'), async (req, re
   const po = await db.transaction(async (tx) => {
     const rq = d.requisitionId ? await requisitionForDoc(tx, d.requisitionId, undefined, d.deliverToSiteId || undefined) : null;
     const { rows, totals } = await priceLines(tx, d.lines, interState, 'purchasePrice');
-    const sub = d.submit ? await submitState(totals.total) : { status: 'DRAFT', autoApproved: false };
+    const sub = d.submit ? await submitState(totals.total, req.user) : { status: 'DRAFT', autoApproved: false };
     let number: string;
     if (d.number) {
       if (!can(req.user, 'purchase_orders:manual_number')) throw forbidden('You may not type PO numbers — leave it blank for the next number');
@@ -247,7 +249,7 @@ r.put('/purchase-orders/:id', async (req, res) => {
     if (correcting && !isSuperAdminPerms(req.user.permissions)) throw badRequest('Only a draft PO can be edited — ask the Super Admin to correct it');
     if (correcting) return correctIssuedPo(tx, ex, d, interState);
     const { rows, totals } = await priceLines(tx, d.lines, interState, 'purchasePrice');
-    const sub = d.submit ? await submitState(totals.total) : { status: ex.status, autoApproved: false };
+    const sub = d.submit ? await submitState(totals.total, req.user) : { status: ex.status, autoApproved: false };
     const [po] = await tx.update(purchaseOrders).set({
       vendorId: d.vendorId, salesOrderId: d.salesOrderId, deliverToSiteId: d.deliverToSiteId, date: d.date ?? ex.date, expectedDate: d.expectedDate,
       terms: d.terms, notes: d.notes, isInterState: interState, ...totals, ...sub,
@@ -364,8 +366,8 @@ r.post('/purchase-orders/:id/:action', async (req, res) => {
     const received = await db.$count(goodsReceipts, and(eq(goodsReceipts.poId, po.id), eq(goodsReceipts.status, 'POSTED')));
     if (received) throw badRequest('Goods already received against this PO — close it instead');
   }
-  const sub = action === 'submit' ? await submitState(po.total) : { status: PO_FLOW[action].to[0], autoApproved: po.autoApproved };
-  const [row] = await db.update(purchaseOrders).set({ ...sub, approvedById: action === 'approve' ? req.user.id : po.approvedById })
+  const sub = action === 'submit' ? await submitState(po.total, req.user) : { status: PO_FLOW[action].to[0], autoApproved: po.autoApproved };
+  const [row] = await db.update(purchaseOrders).set({ ...sub, approvedById: action === 'approve' ? req.user.id : sub.approvedById ?? po.approvedById })
     .where(eq(purchaseOrders.id, po.id)).returning();
   if (action === 'approve' || action === 'reject') {
     await notifyUsers([po.createdById], { title: `PO ${po.number} ${action === 'approve' ? 'approved' : 'sent back'}`, body: comment ?? undefined, type: 'APPROVAL', link: `/purchase-orders/${po.id}`, entityType: 'PURCHASE_ORDER', entityId: po.id }, req.user.id);
@@ -462,6 +464,8 @@ r.post('/grns', requirePerm('grn:create'), async (req, res) => {
       if (after > limit + 1e-9) over.push(`${pi.description}: ${after} ${pi.unit} against ${pi.qty} ordered (limit ${limit})`);
       return { poItemId: pi.id, itemId: pi.itemId, description: pi.description, hsnSac: pi.hsnSac, unit: pi.unit, receivedQty: l.receivedQty, acceptedQty: accepted, rejectedQty: l.rejectedQty, serialNos: l.serialNos, remarks: l.remarks };
     });
+    // the Super Admin's GRN needs no one else's approval
+    if (isSuperAdminPerms(req.user.permissions)) over.length = 0;
     if (over.length && !d.overQtyReason) throw badRequest(`More than 10% over the PO — ${over.join('; ')}. Give the reason; the GRN then goes to Management for approval.`);
     const number = await nextNumber(tx, 'GRN', d.date);
     const [grn] = await tx.insert(goodsReceipts).values({

@@ -232,7 +232,9 @@ const QUOTE_FLOW: Record<string, string[]> = {
 };
 
 r.post('/quotations/:id/status', requirePerm('quotations:edit'), async (req, res) => {
-  const { status, comment: c0 } = z.object({ status: z.string(), comment: z.string().trim().max(2000).nullish() }).parse(req.body);
+  const { status: asked, comment: c0 } = z.object({ status: z.string(), comment: z.string().trim().max(2000).nullish() }).parse(req.body);
+  // the Super Admin's submit needs no one else's approval
+  const status = asked === 'PENDING_APPROVAL' && isSuperAdminPerms(req.user.permissions) ? 'APPROVED' : asked;
   const comment = c0 || null;
   const q = await db.query.quotations.findFirst({ where: eq(quotations.id, req.params.id) });
   if (!q) throw notFound('Quotation');
@@ -719,7 +721,9 @@ r.post('/challans', requirePerm('challans:create'), async (req, res) => {
         l.excessQty = r3(l.qty - within);
       }
     }
-    const over = lines.filter((l) => l.excessQty > 0);
+    // the Super Admin's challan needs no one else's approval, even beyond the order
+    const sa = isSuperAdminPerms(req.user.permissions);
+    const over = sa ? [] : lines.filter((l) => l.excessQty > 0);
     if (over.length && !d.overQtyReason) {
       throw badRequest(`More than the order still has to send — ${over.map((l) => `${l.description}: ${l.excessQty} ${l.unit} extra`).join('; ')}. Give the reason; the challan then goes to Management for approval (stock moves once approved).`);
     }
@@ -727,7 +731,8 @@ r.post('/challans', requirePerm('challans:create'), async (req, res) => {
     const [dc] = await tx.insert(deliveryChallans).values({
       number, date: d.date ?? new Date(), type: d.type, orderId: d.orderId, clientId: d.clientId, siteId: d.siteId, vehicleNo: d.vehicleNo,
       transporter: d.transporter, ewayBillNo: d.ewayBillNo, location: d.location, notes: d.notes, createdById: req.user.id, requisitionId: rq?.id ?? null,
-      status: over.length ? 'PENDING_APPROVAL' : 'DISPATCHED', overQtyReason: over.length ? d.overQtyReason : null,
+      status: over.length ? 'PENDING_APPROVAL' : 'DISPATCHED', overQtyReason: over.length || sa ? d.overQtyReason ?? null : null,
+      ...(sa && lines.some((l) => l.excessQty > 0) ? { approvedById: req.user.id, approvedAt: new Date() } : {}),
     }).returning();
     await tx.insert(deliveryChallanItems).values(lines.map((l) => ({ ...l, challanId: dc.id })));
     if (!over.length) await postChallan(tx, dc.id, req.user.id);

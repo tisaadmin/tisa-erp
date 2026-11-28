@@ -130,7 +130,7 @@ export function PoEditor() {
     if (d.lines.every((l) => Number(l.qty) === 0)) return Promise.reject(new Error('Enter a quantity for at least one item'));
     const body = { ...d, requisitionId: requisitionId ?? undefined, expectedDate: d.expectedDate || null, terms: d.terms || undefined, submit, lines: d.lines.filter((l) => !(bal(l) != null && Number(l.qty) === 0)).map((l) => ({ ...l, rate: l.rate || undefined })) };
     return id ? api(`/purchase-orders/${id}`, { method: 'PUT', body }) : api('/purchase-orders', { body });
-  }, { invalidate: [['/purchase-orders']], onSuccess: (p: any) => { toast.success(p.autoApproved ? 'PO approved — under the no-approval limit, it can be sent to the vendor' : p.status === 'PENDING_APPROVAL' ? 'PO sent for approval' : 'PO saved'); nav(`/purchase-orders/${p.id}`, { state: { smallPoAlert: p.smallPoAlert } }); } });
+  }, { invalidate: [['/purchase-orders']], onSuccess: (p: any) => { toast.success(p.autoApproved ? 'PO approved — under the no-approval limit, it can be sent to the vendor' : p.status === 'PENDING_APPROVAL' ? 'PO sent for approval' : p.status === 'APPROVED' ? 'PO approved — it can be sent to the vendor' : 'PO saved'); nav(`/purchase-orders/${p.id}`, { state: { smallPoAlert: p.smallPoAlert } }); } });
   // small POs go to the purchase team without approval
   const limitQ = useGet<{ poNoApprovalBelow: number }>('/settings/purchase');
   const poTotal = totalsOf(d.lines, inter).total;

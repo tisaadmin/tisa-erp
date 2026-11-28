@@ -504,7 +504,7 @@ r.put('/requisitions/:id', async (req, res) => {
   const d = reqSchema.parse(req.body);
   const { lines, site, clientId } = await prepareRequisition(d);
   await db.transaction(async (tx) => {
-    await tx.update(requisitions).set({ type: d.type, priority: d.priority, siteId: d.siteId ?? null, clientId, orderId: d.orderId ?? null, description: d.description, requiredBy: d.requiredBy, status: 'PENDING' }).where(eq(requisitions.id, row.id));
+    await tx.update(requisitions).set({ type: d.type, priority: d.priority, siteId: d.siteId ?? null, clientId, orderId: d.orderId ?? null, description: d.description, requiredBy: d.requiredBy, status: isSuperAdminPerms(req.user.permissions) ? 'APPROVED' : 'PENDING' }).where(eq(requisitions.id, row.id));
     await tx.delete(requisitionItems).where(eq(requisitionItems.requisitionId, row.id));
     if (lines.length) await tx.insert(requisitionItems).values(lines.map((i) => ({
       itemId: i.itemId ?? null, description: i.description, qty: i.qty, unit: i.unit, requisitionId: row.id,
@@ -541,6 +541,8 @@ r.post('/requisitions', requirePerm('requisitions:create'), async (req, res) => 
     const [row] = await tx.insert(requisitions).values({
       number: await nextNumber(tx, 'REQUISITION'), type: d.type, priority: d.priority, siteId: d.siteId ?? null, clientId, ticketId: d.ticketId, raisedById: req.user.id,
       description: d.description, requiredBy: d.requiredBy, orderId: d.orderId ?? null,
+      // the Super Admin's own requisition needs no one else's approval
+      ...(isSuperAdminPerms(req.user.permissions) ? { status: 'APPROVED', actionById: req.user.id, actionAt: new Date(), actionNote: 'Super Admin — approved on submit' } : {}),
     }).returning();
     if (lines.length) await tx.insert(requisitionItems).values(lines.map((i) => ({
       itemId: i.itemId ?? null, description: i.description, qty: i.qty, unit: i.unit, requisitionId: row.id,

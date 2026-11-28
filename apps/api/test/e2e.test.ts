@@ -199,11 +199,9 @@ test('purchase: PO approval → GRN → stock in', async () => {
   assert.equal(over.status, 403); assert.match(over.data.error, /More than the order needs .* 10 left to order/);
   // the Super Admin has the exception (extra stock bought along with the order)
   const po = await ok('admin', 'POST', '/purchase-orders', { vendorId: vendor.id, salesOrderId: ctx.order.id, lines: [{ itemId: ctx.cam.id, qty: 20 }], submit: true });
-  assert.equal(po.status, 'PENDING_APPROVAL');
+  assert.equal(po.status, 'APPROVED', "the Super Admin's own PO needs no approval");
   assert.equal(po.taxable, 20 * ctx.cam.purchasePrice);
   assert.equal((await call('stores', 'POST', '/grns', { poId: po.id, lines: [] })).status, 400);
-  assert.equal((await call('stores', 'POST', `/purchase-orders/${po.id}/approve`)).status, 400, 'stores cannot approve');
-  await ok('director', 'POST', `/purchase-orders/${po.id}/approve`);
   const full = await ok('stores', 'GET', `/purchase-orders/${po.id}`);
   const before = (await ok('admin', 'GET', '/items/stock')).find((i: any) => i.id === ctx.cam.id).onHand;
   await ok('stores', 'POST', '/grns', { poId: po.id, vendorInvoiceNo: 'V-77', lines: [{ poItemId: full.items[0].id, receivedQty: 12, rejectedQty: 2 }] });
@@ -2469,4 +2467,18 @@ test('draft RA bill: quantities can be changed (0 takes a line off), never beyon
   assert.equal(inv2.items.length, 1); assert.equal(inv2.taxable, 3 * 5000 * 0.4);
   await ok('accounts', 'POST', `/invoices/${d.id}/issue`, {});
   assert.equal((await call('accounts', 'PUT', `/invoices/${d.id}/lines`, { lines: [{ orderItemId: nvr.id, stage: 'INSTALLATION', qty: 1 }] })).status, 400, 'issued: locked');
+});
+
+test("Super Admin's own documents need no one else's approval: accessories list, quotation, requisition, over-quantity challan", async () => {
+  const o = await ok('admin', 'POST', '/orders', { clientId: ctx.client.id, siteId: ctx.site.id, paymentTerms: [{ stage: 'DELIVERY', percent: 100 }], lines: [{ itemId: ctx.cam.id, qty: 2, rate: 3000 }] });
+  const sheet = await ok('admin', 'POST', `/orders/${o.id}/accessory-sheet`);
+  await ok('admin', 'PUT', `/accessory-sheets/${sheet.id}`, { notes: 'No accessories needed — test', lines: [] });
+  assert.equal((await ok('admin', 'POST', `/accessory-sheets/${sheet.id}/submit`)).status, 'APPROVED');
+  const q = await ok('admin', 'POST', '/quotations', { clientId: ctx.client.id, siteId: ctx.site.id, subject: 'SA quote', lines: [{ itemId: ctx.cam.id, qty: 1, rate: 5000, costRate: 3000 }] });
+  assert.equal((await ok('admin', 'POST', `/quotations/${q.id}/status`, { status: 'PENDING_APPROVAL' })).status, 'APPROVED');
+  const rq = await ok('admin', 'POST', '/requisitions', { type: 'MATERIAL', priority: 'LOW', siteId: ctx.site.id, description: 'SA requisition', items: [{ itemId: ctx.cam.id, description: 'Cam', qty: 1, unit: 'Nos' }] });
+  assert.equal(rq.status, 'APPROVED');
+  const full = await ok('admin', 'GET', `/orders/${o.id}`);
+  const dc = await ok('admin', 'POST', '/challans', { orderId: o.id, clientId: full.clientId, siteId: full.siteId, lines: [{ orderItemId: full.items[0].id, itemId: ctx.cam.id, description: 'Cam', unit: 'Nos', qty: 3 }] });
+  assert.equal(dc.status, 'DISPATCHED', 'beyond the order, no approval for the Super Admin');
 });

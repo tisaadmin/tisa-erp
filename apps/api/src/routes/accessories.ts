@@ -16,6 +16,7 @@ import { badRequest, notFound, pageParams } from '../lib/http';
 import { notifyPermission, notifyUsers } from '../lib/notify';
 import { nextNumber } from '../lib/numbering';
 import { can, requirePerm } from '../middleware/auth';
+import { isSuperAdminPerms } from '../lib/loginPolicy';
 import { onHand } from '../services/stock';
 import { accessoriesRequiredFor, workflowRules } from '../services/workflow';
 
@@ -193,7 +194,7 @@ r.get('/accessory-sheets/:id', requirePerm('accessories:view'), async (req, res)
   res.json({
     ...sheet, preparedBy: nameOf(sheet.preparedById), approvedBy: nameOf(sheet.approvedById), log,
     stock: Object.fromEntries(itemIds.map((i) => [i, stock.get(i) ?? 0])),
-    canApprove: can(req.user, 'accessories:approve') && sheet.preparedById !== req.user.id,
+    canApprove: can(req.user, 'accessories:approve') && (sheet.preparedById !== req.user.id || isSuperAdminPerms(req.user.permissions)),
   });
 });
 
@@ -233,10 +234,24 @@ r.post('/accessory-sheets/:id/submit', requirePerm('accessories:edit'), async (r
   const sheet = await loadSheet(req.params.id);
   if (!editable(sheet.status)) throw badRequest('Only a draft or sent-back sheet can be submitted');
   if (!sheet.lines.length && !(sheet.notes ?? '').trim()) throw badRequest('Add the accessories, or write in the notes why this order needs none, before submitting');
+  // the Super Admin's own sheet needs no one else's approval
+  const sa = isSuperAdminPerms(req.user.permissions);
   await db.transaction(async (tx) => {
     await tx.update(accessorySheets).set({ status: 'SUBMITTED', preparedById: sheet.preparedById ?? req.user.id }).where(eq(accessorySheets.id, sheet.id));
     await logApproval(tx, sheet.id, 'SUBMITTED', sheet.status, 'SUBMITTED', req.user.id);
+    if (sa) {
+      await tx.update(accessorySheets).set({ status: 'APPROVED', approvedById: req.user.id, approvedAt: new Date() }).where(eq(accessorySheets.id, sheet.id));
+      await logApproval(tx, sheet.id, 'APPROVED', 'SUBMITTED', 'APPROVED', req.user.id, 'Super Admin — approved on submit');
+    }
   });
+  if (sa) {
+    await notifyPermission('purchase_orders:create', {
+      title: `Accessories approved for ${sheet.order.number} — raise POs`, body: `${sheet.order.client.name} · ${sheet.lines.length} accessory lines`,
+      type: 'APPROVAL', link: `/orders/${sheet.orderId}`, entityType: 'ORDER', entityId: sheet.orderId,
+    }, req.user.id, { unless: 'purchase_orders:approve' });
+    audit(req, 'approve', 'accessory_sheet', sheet.id, { auto: 'super admin' });
+    return res.json(await loadSheet(sheet.id));
+  }
   await notifyPermission('accessories:approve', {
     title: `Accessories for ${sheet.order.number} need approval`, body: `${sheet.number} · ${sheet.order.client.name} · ${sheet.lines.length} lines`,
     type: 'APPROVAL', link: `/accessories/${sheet.id}`, entityType: 'ACCESSORY_SHEET', entityId: sheet.id,
@@ -248,7 +263,7 @@ r.post('/accessory-sheets/:id/decide', requirePerm('accessories:approve'), async
   const d = z.object({ decision: z.enum(['APPROVE', 'REJECT']), comment: z.string().trim().nullish() }).parse(req.body);
   const sheet = await loadSheet(req.params.id);
   if (sheet.status !== 'SUBMITTED') throw badRequest('Only a submitted sheet can be approved or sent back');
-  if (sheet.preparedById === req.user.id) throw badRequest('You prepared this sheet — someone else has to approve it');
+  if (sheet.preparedById === req.user.id && !isSuperAdminPerms(req.user.permissions)) throw badRequest('You prepared this sheet — someone else has to approve it');
   if (d.decision === 'REJECT' && !d.comment) throw badRequest('Say what needs to change when sending a sheet back');
   const to = d.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
   await db.transaction(async (tx) => {
