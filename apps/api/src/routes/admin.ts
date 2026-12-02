@@ -40,11 +40,15 @@ const userSchema = z.object({
   extraPermissions: z.array(z.string()).optional(),
   /** Super Admin only: may type PO numbers by hand (shortcut for purchase_orders:manual_number) */
   manualPoNumber: z.boolean().optional(),
+  /** Super Admin only: may see everyone's attendance (attendance:view + view_all) */
+  attendanceAll: z.boolean().optional(),
 });
 const MANUAL_PO = 'purchase_orders:manual_number';
-const withExtras = (cur: string[], d: { extraPermissions?: string[]; manualPoNumber?: boolean }) => {
+const ATT_ALL = ['attendance:view', 'attendance:view_all'];
+const withExtras = (cur: string[], d: { extraPermissions?: string[]; manualPoNumber?: boolean; attendanceAll?: boolean }) => {
   let x = d.extraPermissions ?? cur;
   if (d.manualPoNumber !== undefined) x = d.manualPoNumber ? [...new Set([...x, MANUAL_PO])] : x.filter((p) => p !== MANUAL_PO);
+  if (d.attendanceAll !== undefined) x = d.attendanceAll ? [...new Set([...x, ...ATT_ALL])] : x.filter((p) => !ATT_ALL.includes(p));
   return x;
 };
 
@@ -59,7 +63,7 @@ r.get('/users', requirePerm('users:view'), async (req, res) => {
     ),
     orderBy: [asc(users.name)],
   });
-  res.json({ data: rows.map((u) => ({ ...u, manualPoNumber: (u.extraPermissions ?? []).includes(MANUAL_PO) })), total: rows.length });
+  res.json({ data: rows.map((u) => ({ ...u, manualPoNumber: (u.extraPermissions ?? []).includes(MANUAL_PO), attendanceAll: (u.extraPermissions ?? []).includes('attendance:view_all') })), total: rows.length });
 });
 
 /** Lightweight list any signed-in user can read, for assignee pickers. */
@@ -104,8 +108,8 @@ async function withDept<T extends { departmentId?: string | null; department?: s
 r.post('/users', requirePerm('users:create'), async (req, res) => {
   const { password, passwordFinal, ...data0 } = userSchema.parse(req.body);
   const data = await withDept(data0);
-  const { manualPoNumber, extraPermissions, ...data1 } = data;
-  const extras = isSuperAdminPerms(req.user.permissions) ? withExtras([], { manualPoNumber, extraPermissions }) : [];
+  const { manualPoNumber, attendanceAll, extraPermissions, ...data1 } = data;
+  const extras = isSuperAdminPerms(req.user.permissions) ? withExtras([], { manualPoNumber, attendanceAll, extraPermissions }) : [];
   if (!password) throw badRequest('Password is required (min 8 characters)');
   if ((await isSuperRole(data.roleId)) && !isSuperAdminPerms(req.user.permissions)) throw badRequest('Only the Super Admin can create another Super Admin');
   const rule = await emailRule(req, data.email);
@@ -123,9 +127,9 @@ r.patch('/users/:id', requirePerm('users:edit'), async (req, res) => {
   if (!cur) throw notFound('User');
   const superCaller = isSuperAdminPerms(req.user.permissions);
   if ((isSuperAdminPerms(cur.role.permissions) || (await isSuperRole(data.roleId))) && !superCaller) throw badRequest('Only the Super Admin can change a Super Admin account or make someone Super Admin');
-  const { manualPoNumber, extraPermissions, ...rest } = data;
+  const { manualPoNumber, attendanceAll, extraPermissions, ...rest } = data;
   const set: Partial<typeof users.$inferInsert> = { ...rest };
-  if (superCaller && (manualPoNumber !== undefined || extraPermissions !== undefined)) set.extraPermissions = withExtras(cur.extraPermissions ?? [], { manualPoNumber, extraPermissions });
+  if (superCaller && (manualPoNumber !== undefined || attendanceAll !== undefined || extraPermissions !== undefined)) set.extraPermissions = withExtras(cur.extraPermissions ?? [], { manualPoNumber, attendanceAll, extraPermissions });
   if (data.email && data.email !== cur.email) {
     Object.assign(set, await emailRule(req, data.email));
     const clash = await db.query.users.findFirst({ where: eq(users.email, data.email), columns: { id: true } });

@@ -2482,3 +2482,15 @@ test("Super Admin's own documents need no one else's approval: accessories list,
   const dc = await ok('admin', 'POST', '/challans', { orderId: o.id, clientId: full.clientId, siteId: full.siteId, lines: [{ orderItemId: full.items[0].id, itemId: ctx.cam.id, description: 'Cam', unit: 'Nos', qty: 3 }] });
   assert.equal(dc.status, 'DISPATCHED', 'beyond the order, no approval for the Super Admin');
 });
+
+test('Super Admin gives one person everyone\'s attendance (on top of their role)', async () => {
+  const users = (await ok('admin', 'GET', '/users?status=all')).data;
+  const stores = users.find((u: any) => u.email === 'stores@tisatech.in');
+  await ok('admin', 'PATCH', `/users/${stores.id}`, { attendanceAll: true });
+  const me = await ok('stores', 'GET', '/auth/me');
+  assert.ok(me.permissions.includes('attendance:view_all'));
+  assert.equal((await ok('admin', 'GET', '/users?status=all')).data.find((u: any) => u.id === stores.id).attendanceAll, true);
+  assert.ok((await ok('stores', 'GET', '/attendance/muster')).rows.length > 1, 'sees everyone');
+  await ok('admin', 'PATCH', `/users/${stores.id}`, { attendanceAll: false });
+  assert.ok(!(await ok('stores', 'GET', '/auth/me')).permissions.includes('attendance:view_all'));
+});
