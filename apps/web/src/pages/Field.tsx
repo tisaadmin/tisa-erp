@@ -1,3 +1,4 @@
+import { ExportListButton, type ExportCol } from '../components/ExportList';
 import { LogIn, LogOut, MapPin, Paperclip, Plus, Trash2 } from 'lucide-react';
 import { RecordLog } from '../components/RecordLog';
 import { useEffect, useState } from 'react';
@@ -80,6 +81,7 @@ export function AttendancePage() {
           <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-3">
             <Input type="month" className="w-44" value={month} onChange={(e) => setMonth(e.target.value)} />
             <span className="text-xs text-slate-500">P present · L late · ½ half / short day · A absent · Lv leave · H holiday · W weekly off{can('attendance:edit') ? ' — click a day to correct it' : ''}</span>
+            {muster.data && <div className="ml-auto"><ExportListButton spec={{ name: `attendance-muster-${month}` }} rows={muster.data.rows} cols={musterCols(muster.data.days)} /></div>}
           </div>
           {!muster.data ? <Spinner /> : (
             <div className="overflow-x-auto">
@@ -581,3 +583,22 @@ export function ExpenseDetail() {
   );
 }
 
+
+/** Monthly muster as an Excel sheet (for salary processing): one row per employee, a column per day, then the totals. */
+const MUSTER_CODE: Record<string, string> = { PRESENT: 'P', LATE: 'L', HALF_DAY: '½', LEAVE: 'Lv', ABSENT: 'A', HOLIDAY: 'H', WEEK_OFF: 'W' };
+function musterCols(days: number): ExportCol<any>[] {
+  const cnt = (r: any, st: string) => r.days.filter((d: any) => d.status === st).length;
+  return [
+    { key: 'code', label: 'Emp. code', render: (r) => r.user.employeeCode ?? '' },
+    { key: 'name', label: 'Employee', render: (r) => r.user.name },
+    ...Array.from({ length: days }, (_, i) => ({ key: `d${i + 1}`, label: String(i + 1), render: (r: any) => MUSTER_CODE[r.days[i]?.status] ?? '' })),
+    { key: 'present', label: 'Present (incl. late)', num: true, render: (r) => r.present },
+    { key: 'late', label: 'Late', num: true, render: (r) => r.late },
+    { key: 'half', label: 'Half days', num: true, render: (r) => r.halfDay },
+    { key: 'leave', label: 'Leave', num: true, render: (r) => r.leave },
+    { key: 'absent', label: 'Absent', num: true, render: (r) => r.absent },
+    { key: 'hol', label: 'Holidays', num: true, render: (r) => cnt(r, 'HOLIDAY') },
+    { key: 'wo', label: 'Weekly offs', num: true, render: (r) => cnt(r, 'WEEK_OFF') },
+    { key: 'none', label: 'Not marked', num: true, render: (r) => r.days.filter((d: any) => !d.status).length },
+  ];
+}
