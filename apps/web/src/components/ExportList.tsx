@@ -61,12 +61,12 @@ export async function exportList<T>(spec: ExportSpec, cols: ExportCol<T>[], load
   return out.length;
 }
 
-export function ExportListButton<T>({ spec, cols, rows, size = 'sm' }: { spec: ExportSpec; cols: ExportCol<T>[]; rows?: T[]; size?: 'sm' | 'md' }) {
+export function ExportListButton<T>({ spec, cols, rows, size = 'sm', label = 'Export to Excel' }: { spec: ExportSpec; cols: ExportCol<T>[]; rows?: T[]; size?: 'sm' | 'md'; label?: string }) {
   const [busy, setBusy] = useState(false);
   return (
     <Button size={size} icon={<FileDown className="size-3.5" />} loading={busy}
       onClick={() => { setBusy(true); exportList(spec, cols, rows).then((n) => toast.success(`Exported ${n} row${n === 1 ? '' : 's'}`)).catch((e) => toast.error(e.message)).finally(() => setBusy(false)); }}>
-      Export to Excel
+      {label}
     </Button>
   );
 }

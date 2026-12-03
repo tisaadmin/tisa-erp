@@ -81,7 +81,8 @@ export function AttendancePage() {
           <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-3">
             <Input type="month" className="w-44" value={month} onChange={(e) => setMonth(e.target.value)} />
             <span className="text-xs text-slate-500">P present · L late · ½ half / short day · A absent · Lv leave · H holiday · W weekly off{can('attendance:edit') ? ' — click a day to correct it' : ''}</span>
-            {muster.data && <div className="ml-auto"><ExportListButton spec={{ name: `attendance-muster-${month}` }} rows={muster.data.rows} cols={musterCols(muster.data.days)} /></div>}
+            {muster.data && <div className="ml-auto flex gap-2"><ExportListButton label="Muster (P / A / Lv)" spec={{ name: `attendance-muster-${month}` }} rows={muster.data.rows} cols={musterCols(muster.data.days)} />
+              <ExportListButton label="In / out times" spec={{ name: `attendance-in-out-${month}` }} rows={muster.data.rows} cols={inOutCols(muster.data.days)} /></div>}
           </div>
           {!muster.data ? <Spinner /> : (
             <div className="overflow-x-auto">
@@ -600,5 +601,23 @@ function musterCols(days: number): ExportCol<any>[] {
     { key: 'hol', label: 'Holidays', num: true, render: (r) => cnt(r, 'HOLIDAY') },
     { key: 'wo', label: 'Weekly offs', num: true, render: (r) => cnt(r, 'WEEK_OFF') },
     { key: 'none', label: 'Not marked', num: true, render: (r) => r.days.filter((d: any) => !d.status).length },
+  ];
+}
+
+/** Monthly in / out times: one row per employee, a column per day with check-in – check-out (or the day's status), then hours. */
+function inOutCols(days: number): ExportCol<any>[] {
+  const cell = (d: any) => {
+    if (!d) return '';
+    if (d.in) return `${d.in} – ${d.out ?? 'no out'}`;
+    return MUSTER_CODE[d.status] ?? '';
+  };
+  const mins = (r: any) => r.days.reduce((s: number, d: any) => s + (Number(d.minutes) || 0), 0);
+  return [
+    { key: 'code', label: 'Emp. code', render: (r) => r.user.employeeCode ?? '' },
+    { key: 'name', label: 'Employee', render: (r) => r.user.name },
+    ...Array.from({ length: days }, (_, i) => ({ key: `d${i + 1}`, label: String(i + 1), render: (r: any) => cell(r.days[i]) })),
+    { key: 'daysIn', label: 'Days checked in', num: true, render: (r) => r.days.filter((d: any) => d.in).length },
+    { key: 'noOut', label: 'Days without check-out', num: true, render: (r) => r.days.filter((d: any) => d.in && !d.out).length },
+    { key: 'hours', label: 'Total hours', num: true, render: (r) => Math.round((mins(r) / 60) * 100) / 100 },
   ];
 }
