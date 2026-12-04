@@ -9,7 +9,7 @@ import { auditLogs } from '../db/schema';
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 // chatter and personal actions that are not records of the business
-const SKIP = new Set(['chats', 'team', 'notifications', 'push', 'export', 'auth', 'me', 'quotations-costing', 'approvals']);
+const SKIP = new Set(['chats', 'team', 'notifications', 'push', 'export', 'auth', 'me', 'quotations-costing', 'approvals', 'item-import']);
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function recordActivity(req: Request, res: Response, next: NextFunction) {

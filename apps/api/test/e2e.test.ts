@@ -2526,3 +2526,29 @@ test('Super Admin corrects an approved requisition: site and quantities; never b
   assert.equal(r.items[0].qty, 5); assert.equal(r.priority, 'HIGH');
   assert.ok(r.history.some((h: any) => h.label === 'Corrected by the Super Admin'));
 });
+
+test('inventory items from Excel: make + model required, rates optional; existing make + model never added twice', async () => {
+  const ExcelJSm = (await import('exceljs')).default;
+  const wb = new ExcelJSm.Workbook(); const ws = wb.addWorksheet('Items');
+  ws.addRow(['Make', 'Model No', 'Description', 'Category', 'Unit', 'GST %', 'Purchase rate', 'Sale rate']);
+  ws.addRow(['Xtest', 'XT-100', '8 port switch', '', 'Nos', 18, 1200, 1800]);
+  ws.addRow(['Xtest', 'XT-200', '', '', '', '', '', '']);
+  ws.addRow(['Xtest', 'XT-100', 'dup in file', '', '', '', '', '']);
+  ws.addRow(['', 'XT-300', 'no make', '', '', '', '', '']);
+  ws.addRow([ctx.cam.brand ?? 'Hikvision', ctx.cam.model ?? 'DS-2CD1123G0E-I', 'already there', '', '', '', '', '']);
+  const buf = await wb.xlsx.writeBuffer();
+  const cat = (await ok('admin', 'GET', '/categories')).data[0];
+  const fd = () => { const f = new FormData(); f.append('file', new Blob([new Uint8Array(buf as ArrayBuffer)]), 'items.xlsx'); f.append('defaultCategoryId', cat.id); return f; };
+  assert.equal((await call('tech', 'POST', '/item-import/preview', undefined, fd())).status, 403);
+  const pv = await ok('admin', 'POST', '/item-import/preview', undefined, fd());
+  const st = pv.rows.map((r: any) => r.status);
+  assert.deepEqual(st.slice(0, 4), ['NEW', 'NEW', 'DUPLICATE_IN_FILE', 'ERROR']);
+  if (ctx.cam.model) assert.equal(st[4], 'EXISTS');
+  assert.equal(pv.rows[1].name, 'Xtest XT-200', 'no name → make + model'); assert.equal(pv.rows[0].name, '8 port switch — Xtest XT-100'); assert.equal(pv.rows[1].purchasePrice, 0);
+  const done = await ok('admin', 'POST', '/item-import/commit', { rows: pv.rows.filter((r: any) => r.status === 'NEW') });
+  assert.equal(done.created, 2);
+  const again = await ok('admin', 'POST', '/item-import/commit', { rows: pv.rows.filter((r: any) => r.status === 'NEW') });
+  assert.equal(again.created, 0); assert.equal(again.skipped.length, 2);
+  const made = (await ok('admin', 'GET', '/items?search=XT-100')).data[0];
+  assert.equal(made.brand, 'Xtest'); assert.equal(made.purchasePrice, 1200); assert.equal(made.salePrice, 1800);
+});

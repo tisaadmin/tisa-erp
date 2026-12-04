@@ -1,5 +1,6 @@
 import { RecordTeam } from '../components/RecordTeam';
 import { RecordLog } from '../components/RecordLog';
+import { ItemImportButton } from '../components/ItemImport';
 import { Calendar, FileDown, MapPin, Phone, Plus, Trash2, UserPlus } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
@@ -197,6 +198,7 @@ export function InventoryPage() {
       <PageHeader title="Inventory" subtitle="Products, accessories and services by system, with live stock on hand"
         actions={<>
           {can('stock:adjust') && <Button onClick={() => setAdjust({ reason: 'ADJUSTMENT', itemId: null, qty: 0, note: '' })}>Stock adjustment</Button>}
+          {can('items:create') && <ItemImportButton />}
           {can('items:create') && <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => ed.open()}>New item</Button>}
         </>} />
       <div className="mb-3 flex flex-wrap gap-1.5">

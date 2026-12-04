@@ -29,6 +29,7 @@ import recordRoutes from './routes/records';
 import vendorBillRoutes from './routes/vendorBills';
 import masterRoutes from './routes/masters';
 import raImportRoutes from './routes/raImports';
+import itemImportRoutes from './routes/itemImport';
 import orderQtyRoutes from './routes/orderQty';
 import notificationRoutes from './routes/notifications';
 import purchaseRoutes from './routes/purchase';
@@ -66,7 +67,7 @@ export function createApp() {
   const api = express.Router();
   api.use(authenticate);
   api.use(recordActivity);
-  for (const r of [adminRoutes, masterRoutes, salesRoutes, purchaseRoutes, billingRoutes, serviceRoutes, fieldRoutes, expenseRoutes, notificationRoutes, dashboardRoutes, importRoutes, orderImportRoutes, accessoryRoutes, recordRoutes, vendorBillRoutes, raImportRoutes, orderQtyRoutes, inboxRoutes, teamRoutes, payrollRoutes, activityRoutes, reconRoutes]) api.use(r);
+  for (const r of [adminRoutes, masterRoutes, salesRoutes, purchaseRoutes, billingRoutes, serviceRoutes, fieldRoutes, expenseRoutes, notificationRoutes, dashboardRoutes, importRoutes, orderImportRoutes, accessoryRoutes, recordRoutes, vendorBillRoutes, raImportRoutes, itemImportRoutes, orderQtyRoutes, inboxRoutes, teamRoutes, payrollRoutes, activityRoutes, reconRoutes]) api.use(r);
   app.use('/api', api);
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found')));
 
