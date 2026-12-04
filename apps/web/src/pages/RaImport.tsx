@@ -103,14 +103,16 @@ export function RaImportPage() {
     !order && siteMode === 'new' && siteName.trim().length < 2 && 'Enter the site name',
     !order && !can('orders:create') && 'Pick the existing order of this project (making a new order needs order rights)',
     ...inc.filter((l) => sumPct(l) !== 100).map((l) => `${l.key}: break-up adds up to ${sumPct(l)}%`),
-    ...inc.filter((l) => l.stages.some((s) => s.prevQty + s.currQty > l.qty + 1e-9)).map((l) => `${l.key}: billed more than the quantity ${l.qty}`),
   ].filter(Boolean) as string[];
 
+  // certified beyond the BOQ: allowed for an existing RA bill — the order line is raised to the certified figure (no approval)
+  const beyond = inc.filter((l) => l.stages.some((s) => s.prevQty + s.currQty > l.qty + 1e-9))
+    .map((l) => ({ key: l.key, boq: l.qty, certified: Math.max(...l.stages.map((s) => r2(s.prevQty + s.currQty))) }));
   const commit = async () => {
     if (!p) return;
     setSaving(true);
     try {
-      const r = await api<{ orderId: string; orderNumber: string; orderCreated: boolean; invoiceId: string | null; billTotal: number; openings: number; openingTaxable: number; itemsToLink?: number }>(`/ra-imports/${p.id}/commit`, {
+      const r = await api<{ orderId: string; orderNumber: string; orderCreated: boolean; invoiceId: string | null; billTotal: number; openings: number; openingTaxable: number; itemsToLink?: number; qtyRaised?: number }>(`/ra-imports/${p.id}/commit`, {
         body: {
           clientId: clientMode === 'existing' ? clientId : null, newClient: clientMode === 'new' ? newClient : null,
           site: order ? (order.site ? { mode: 'existing', siteId: order.site.id } : { mode: 'none' }) : siteMode === 'existing' ? { mode: 'existing', siteId } : siteMode === 'new' ? { mode: 'new', name: siteName } : { mode: 'none' },
@@ -118,7 +120,7 @@ export function RaImportPage() {
           lines: lines.map((l) => ({ key: l.key, include: !!l.include, itemId: l.itemId ?? null, newItem: !l.itemId && l.newItem ? { type: l.newItem.type, categoryId: l.newItem.categoryId, name: l.newItem.name } : null, description: l.description, unit: l.unit || 'Nos', qty: l.qty, rate: l.rate, stages: l.stages.map((s) => ({ stage: s.stage, percent: Number(s.percent), prevQty: s.prevQty, prevAmt: s.prevAmt, currQty: s.currQty })) })),
         },
       });
-      toast.success(`${r.orderCreated ? `Order ${r.orderNumber} made from the sheet` : `Order ${r.orderNumber}`} · ${inr(r.openingTaxable)} recorded as billed earlier${r.invoiceId ? ` · draft RA bill ${inr(r.billTotal)}` : ''}`);
+      toast.success(`${r.orderCreated ? `Order ${r.orderNumber} made from the sheet` : `Order ${r.orderNumber}`}${r.qtyRaised ? ` · ${r.qtyRaised} line quantit${r.qtyRaised > 1 ? 'ies' : 'y'} raised` : ''} · ${inr(r.openingTaxable)} recorded as billed earlier${r.invoiceId ? ` · draft RA bill ${inr(r.billTotal)}` : ''}`);
       if (r.itemsToLink) { toast(`${r.itemsToLink} line${r.itemsToLink > 1 ? 's' : ''} still need${r.itemsToLink > 1 ? '' : 's'} an inventory item — link them on the order before issuing the bill`); nav(`/orders/${r.orderId}`); return; }
       nav(r.invoiceId ? `/invoices/${r.invoiceId}` : `/orders/${r.orderId}`);
     } catch (e) { toast.error((e as Error).message); } finally { setSaving(false); }
@@ -229,7 +231,7 @@ export function RaImportPage() {
                             <td><input type="number" className={cx('input py-0.5 text-right text-sm', bad && 'border-red-300')} value={s.percent} onChange={(e) => setStage(i, k, { percent: Number(e.target.value) })} /></td>
                             <td className="num">{qty(s.prevQty)}{s.prevAmt != null && Math.abs(s.prevAmt - stageAmt(l, s, s.prevQty)) > 1 && <div className="text-[11px] text-amber-700" title="Amount billed earlier as per the sheet">{inr(s.prevAmt)}</div>}</td>
                             <td><input type="number" min={0} step="any" className={cx('input py-0.5 text-right text-sm', s.currQty > 0 && 'border-brand-300 bg-brand-50/40 font-medium')} value={s.currQty} onChange={(e) => setStage(i, k, { currQty: Number(e.target.value) || 0 })} /></td>
-                            <td className={cx('num', s.prevQty + s.currQty > l.qty + 1e-9 && 'text-red-600')}>{qty(r2(s.prevQty + s.currQty))}</td>
+                            <td className={cx('num', s.prevQty + s.currQty > l.qty + 1e-9 && 'font-semibold text-sky-700')} title={s.prevQty + s.currQty > l.qty + 1e-9 ? 'Beyond the BOQ quantity — the order quantity will be raised' : undefined}>{qty(r2(s.prevQty + s.currQty))}</td>
                             <td className="num">{s.currQty > 0 ? inr(stageAmt(l, s, s.currQty)) : ''}</td>
                           </tr>
                         ))}
@@ -257,6 +259,10 @@ export function RaImportPage() {
             {noItem.length > 0 && <label className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm text-amber-900">
               <input type="checkbox" checked={itemsLater} onChange={(e) => setItemsLater(e.target.checked)} />
               Save now and link the {noItem.length} remaining inventory item{noItem.length > 1 ? 's' : ''} later on the order <span className="text-xs text-amber-700">(the RA bill stays a draft until they are linked)</span></label>}
+            {beyond.length > 0 && <div className="w-full rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
+              <b>{beyond.length} line{beyond.length > 1 ? 's' : ''} certified beyond the BOQ quantity</b> — allowed for an existing RA bill; the order quantity is raised to the certified figure (no approval needed):{' '}
+              {beyond.slice(0, 6).map((b) => `${b.key} ${qty(b.boq)} → ${qty(b.certified)}`).join(' · ')}{beyond.length > 6 ? ` · and ${beyond.length - 6} more` : ''}
+            </div>}
             {problems.length > 0 && <ul className="text-sm text-amber-800">{problems.slice(0, 5).map((x) => <li key={x}>• {x}</li>)}{problems.length > 5 && <li>• and {problems.length - 5} more</li>}</ul>}
             {problems.length === 0 && <span className="flex items-center gap-1 text-sm text-emerald-700"><CheckCircle2 className="size-4" />Ready</span>}
             <Button variant="primary" loading={saving} disabled={problems.length > 0} onClick={commit}>{hdr.createBill ? 'Create RA bill' : 'Record previous billing'}</Button>

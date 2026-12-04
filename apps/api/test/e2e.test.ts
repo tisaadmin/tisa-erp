@@ -1495,6 +1495,11 @@ test('RA bill from the client sheet: order from the BOQ, previous quantities as 
   const p4 = await ok('accounts', 'POST', '/ra-imports/parse', undefined, await make([[[10, 0], [10, 0], [6, 0], [0, 10]], [[6, 0], [0, 0], [0, 0], [0, 0]]]));
   const dup = await call('admin', 'POST', `/ra-imports/${p4.id}/commit`, { ...body(p4.doc), lines: p4.doc.lines.map((l: any) => ({ ...l, include: true, itemId: linked[l.key] ?? ctx.cam.id })), newClient: null, clientId: o.client.id, site: { mode: 'existing', siteId: o.site.id }, orderId: null });
   assert.equal(dup.status, 400); assert.match(dup.data.error, /already holds this site's RA bills/);
+  // certified beyond the BOQ (bullet: 6 on the BOQ, 6 earlier + 3 now): taken in as it is — the order line goes up, no approval
+  const p5 = await ok('accounts', 'POST', '/ra-imports/parse', undefined, await make([[[10, 0], [10, 0], [6, 0], [10, 0]], [[6, 3], [0, 0], [0, 0], [0, 0]]]));
+  const d5 = await ok('accounts', 'POST', `/ra-imports/${p5.id}/commit`, { ...body(p5.doc), lines: p5.doc.lines.map((l: any) => ({ ...l, include: true, itemId: linked[l.key] ?? ctx.cam.id })), newClient: null, clientId: o.client.id, site: { mode: 'existing', siteId: o.site.id }, orderId: done.orderId, raNo: '023' });
+  assert.equal(d5.qtyRaised, 1); assert.equal(d5.beyondBoq[0].certified, 9);
+  assert.equal((await ok('accounts', 'GET', `/orders/${done.orderId}`)).items[1].qty, 9, 'order line raised to what the client certified');
   // an order with issued bills cannot be cancelled
   const cx = await call('admin', 'PATCH', `/orders/${done.orderId}`, { status: 'CANCELLED' });
   assert.equal(cx.status, 400); assert.match(cx.data.error, /issued against this order/);

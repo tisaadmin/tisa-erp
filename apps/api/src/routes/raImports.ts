@@ -10,7 +10,7 @@ import multer from 'multer';
 import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db';
-import { billingOpenings, clients, importJobs, invoices, items as itemsT, salesOrderItems, salesOrders, sites, type MilestoneStage } from '../db/schema';
+import { auditLogs, billingOpenings, clients, importJobs, invoices, items as itemsT, salesOrderItems, salesOrders, sites, type MilestoneStage } from '../db/schema';
 import { guessItemType, suggestItems, systemGuesser } from '../import/orderMatch';
 import type { DocLine } from '../import/orderDoc';
 import { itemKey, unitKey } from '../lib/itemMatch';
@@ -131,7 +131,13 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
   for (const l of lines) {
     const sum = r2(l.stages.reduce((a, s) => a + s.percent, 0));
     if (sum !== 100) throw badRequest(`${l.key}: payment break-up adds up to ${sum}% — it must be 100%`);
-    for (const s of l.stages) if (s.prevQty + s.currQty > l.qty + 1e-9) throw badRequest(`${l.key} ${s.stage}: previous + current (${r3(s.prevQty + s.currQty)}) is more than the quantity ${l.qty}`);
+  }
+  // the client has certified more than the BOQ quantity (executed beyond it): an existing RA bill is taken in as it is —
+  // the order line goes up to the highest cumulative figure, no approval (unlike new deliveries, which need it)
+  const beyond: { key: string; boq: number; certified: number }[] = [];
+  for (const l of lines) {
+    const top = Math.max(...l.stages.map((s) => r3(s.prevQty + s.currQty)));
+    if (top > l.qty + 1e-9) { beyond.push({ key: l.key, boq: l.qty, certified: top }); l.qty = top; }
   }
   const noItem = lines.filter((l) => !l.itemId && !l.newItem);
   if (noItem.length && !d.itemsLater) throw badRequest(`Pick the inventory item for every line (or add it as a new item): ${noItem.slice(0, 8).map((l) => l.key).join(', ')}${noItem.length > 8 ? '…' : ''}`);
@@ -244,16 +250,17 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
       return { l, it: it! };
     });
     if (missing.length) throw badRequest(`${missing.length} line${missing.length > 1 ? 's' : ''} of the sheet ${missing.length > 1 ? 'are' : 'is'} not on order ${orderNumber}: ${missing.slice(0, 8).join(', ')}${missing.length > 8 ? '…' : ''} — untick ${missing.length > 1 ? 'them' : 'it'}, or make a new order from the sheet`);
-    // the sheet's order (BOQ) quantity is more than the order line: raise it — for orders made from the client's sheet, or by people who may edit orders
-    const order = await tx.query.salesOrders.findFirst({ where: eq(salesOrders.id, orderId), columns: { sourceData: true } });
-    const mayRaise = (order?.sourceData as { system?: string } | null)?.system === 'RA sheet' || can(req.user, 'orders:edit');
+    // the sheet's quantity (BOQ, or more where the client certified beyond it) is more than the order line: raise it.
+    // Taking in an existing, client-certified RA bill needs no approval.
     let raised = 0;
+    const raisedLines: { key: string; from: number; to: number }[] = [];
     for (const p of pairs) {
       if (!(p.l.qty > p.it.qty + 1e-9)) continue;
-      if (!mayRaise) throw badRequest(`${p.l.key}: order quantity ${p.l.qty} on the sheet but ${p.it.qty} on ${orderNumber} — ask for the extra quantity on the order (needs approval), or ask someone who may edit orders to upload`);
       await tx.update(salesOrderItems).set({ qty: p.l.qty }).where(eq(salesOrderItems.id, p.it.id));
+      raisedLines.push({ key: p.l.key, from: p.it.qty, to: p.l.qty });
       p.it.qty = p.l.qty; raised++;
     }
+    if (raisedLines.length) await tx.insert(auditLogs).values({ userId: req.user.id, action: 'ra_qty_raised', entity: 'order', entityId: orderId, data: { lines: raisedLines, beyondBoq: beyond } });
     if (raised) await recalcOrder(tx, orderId);
     // from now on this site is billed on the client's certified quantities, carrying on from this RA
     await tx.update(salesOrders).set({ billingBasis: 'CERTIFIED' }).where(eq(salesOrders.id, orderId));
@@ -303,7 +310,7 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
       invoice = { id: inv.id, total: inv.total };
     }
     const summary = {
-      orderId, orderNumber, orderCreated: created, qtyRaised: raised, itemsToLink: lines.filter((l) => !itemOf(l)).length, invoiceId: invoice?.id ?? null, billTotal: invoice?.total ?? 0, billLines: billLines.length,
+      orderId, orderNumber, orderCreated: created, qtyRaised: raised, beyondBoq: beyond, itemsToLink: lines.filter((l) => !itemOf(l)).length, invoiceId: invoice?.id ?? null, billTotal: invoice?.total ?? 0, billLines: billLines.length,
       itemsCreated: distinct.length, openings: openingRows.length, openingTaxable: r2(openingRows.reduce((a, o) => a + Number(o.taxable), 0)), lines: lines.length,
     };
     await tx.update(importJobs).set({ status: 'DONE', summary }).where(eq(importJobs.id, job.id));
