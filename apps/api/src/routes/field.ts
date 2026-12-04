@@ -7,7 +7,7 @@ import { db } from '../db';
 import { approverFor, manages, teamIds } from '../lib/team';
 import { myProjectOrderIds, projectMaterialStatus, projectSummaries } from '../services/projectStatus';
 import { classifyProjectLines, decideExcess, projectRequestable } from '../services/projectRequisitions';
-import { attachments, attendance, employeePay, payrollRuns, conversationMembers, auditLogs, departments, projectMembers, salesOrders, clients, deliveryChallans, invoices, leaveRequests, purchaseOrders, quotations, requisitionItems, requisitions, sites, ticketUpdates, tickets, users } from '../db/schema';
+import { attachments, attendance, employeePay, payrollRuns, conversationMembers, auditLogs, departments, projectMembers, salesOrders, clients, deliveryChallans, invoices, leaveRequests, purchaseOrders, quotations, requisitionComments, requisitionItems, requisitions, sites, ticketUpdates, tickets, users } from '../db/schema';
 import { rel, searchWords, textSearch } from '../lib/search';
 import { audit } from '../lib/audit';
 import { istDate, istTime, dayRange } from '../lib/dates';
@@ -448,7 +448,7 @@ r.get('/requisitions/:id', requirePerm('requisitions:view'), async (req, res) =>
     with: { site: { columns: { id: true, name: true, clientId: true } }, client: { columns: { id: true, name: true } }, raisedBy: { columns: { id: true, name: true, phone: true } }, ticket: { columns: { id: true, number: true, title: true } }, items: true, order: { columns: { id: true, number: true } } },
   });
   if (!row) throw notFound('Requisition');
-  if (!can(req.user, 'requisitions:view_all') && row.raisedById !== req.user.id && !(await manages(req.user.id, row.raisedById))) throw forbidden();
+  await mayViewRequisition(req.user, row);
   const [photos, quotes, pos, dcs, invs] = await Promise.all([
     db.query.attachments.findMany({ where: and(eq(attachments.entityType, 'REQUISITION'), eq(attachments.entityId, row.id)) }),
     db.select({ id: quotations.id, number: quotations.number, date: quotations.date, total: quotations.total, status: quotations.status }).from(quotations).where(eq(quotations.requisitionId, row.id)),
@@ -466,14 +466,45 @@ r.get('/requisitions/:id', requirePerm('requisitions:view'), async (req, res) =>
     .where(and(eq(auditLogs.entity, 'requisition'), eq(auditLogs.entityId, row.id))).orderBy(asc(auditLogs.createdAt));
   const who = [...new Set([...logs.map((l) => l.userId), row.actionById].filter((x): x is string => !!x))];
   const names = new Map((who.length ? await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, who)) : []).map((u) => [u.id, u.name]));
-  const LABEL: Record<string, string> = { create: 'Raised', approve: 'Approved', reject: 'Rejected', 'send-back': 'Sent back', resubmit: 'Changed & resubmitted', start: 'Work started', fulfil: 'Marked fulfilled', assign: 'Client / site assigned', excess: 'Extra quantities decided' };
+  const LABEL: Record<string, string> = { hold: 'Put on hold', resume: 'Taken off hold', create: 'Raised', approve: 'Approved', reject: 'Rejected', 'send-back': 'Sent back', resubmit: 'Changed & resubmitted', start: 'Work started', fulfil: 'Marked fulfilled', assign: 'Client / site assigned', excess: 'Extra quantities decided' };
   const history = [
     ...(logs.some((l) => l.action === 'create') ? [] : [{ at: row.createdAt, label: 'Raised', by: row.raisedBy.name, note: null as string | null }]),
     ...logs.filter((l) => LABEL[l.action]).map((l) => ({ at: l.at, label: LABEL[l.action], by: l.userId ? names.get(l.userId) ?? null : null, note: ((l.data ?? {}) as { note?: string | null }).note ?? null })),
     ...docs.map((d) => ({ at: d.date, label: `${d.kind} ${d.number}${d.kind === 'Delivery challan' ? ` — ${String(d.status).toLowerCase()}` : ''}`, by: null, note: null })),
   ].sort((a, b) => +new Date(a.at) - +new Date(b.at));
   const canDecideExcess = !!row.orderId && row.items.some((i) => i.excessStatus === 'PENDING') && (can(req.user, 'accessories:approve') || can(req.user, 'quotations:create') || canAct);
-  res.json({ ...row, photos, docs, canAct, canDecideExcess, history, actionBy: row.actionById ? { id: row.actionById, name: names.get(row.actionById) ?? null } : null });
+  const comments = await requisitionCommentList(row.id);
+  res.json({ ...row, photos, docs, canAct, canDecideExcess, history, comments, actionBy: row.actionById ? { id: row.actionById, name: names.get(row.actionById) ?? null } : null });
+});
+
+/** The requester, their head / manager, and anyone who sees all requisitions — they see it and can comment on it. */
+async function mayViewRequisition(user: Request['user'], row: { raisedById: string; id: string }) {
+  if (can(user, 'requisitions:view_all') || row.raisedById === user.id || (await manages(user.id, row.raisedById))) return;
+  // anyone who already took part (acted on it or commented) keeps access
+  if (await db.query.requisitionComments.findFirst({ where: and(eq(requisitionComments.requisitionId, row.id), eq(requisitionComments.userId, user.id)), columns: { id: true } })) return;
+  throw forbidden();
+}
+async function requisitionCommentList(id: string) {
+  const rows = await db.select({ id: requisitionComments.id, body: requisitionComments.body, action: requisitionComments.action, at: requisitionComments.createdAt, userId: requisitionComments.userId, name: users.name })
+    .from(requisitionComments).innerJoin(users, eq(users.id, requisitionComments.userId)).where(eq(requisitionComments.requisitionId, id)).orderBy(asc(requisitionComments.createdAt));
+  return rows;
+}
+/** Everyone in the conversation hears about a new comment: the requester, their approver, whoever acted on it and earlier commenters. */
+async function notifyRequisitionThread(row: { id: string; number: string; raisedById: string; actionById: string | null }, from: Request['user'], text: string) {
+  const prior = await db.selectDistinct({ u: requisitionComments.userId }).from(requisitionComments).where(eq(requisitionComments.requisitionId, row.id));
+  const head = await approverFor(row.raisedById);
+  const to = [...new Set([row.raisedById, row.actionById, head, ...prior.map((p) => p.u)].filter((x): x is string => !!x && x !== from.id))];
+  if (to.length) await notifyUsers(to, { title: `${from.name} on requisition ${row.number}`, body: text.slice(0, 200), type: 'REQUISITION', link: `/requisitions/${row.id}`, entityType: 'REQUISITION', entityId: row.id }, from.id);
+}
+
+r.post('/requisitions/:id/comments', requirePerm('requisitions:view'), async (req, res) => {
+  const { body } = z.object({ body: z.string().trim().min(1, 'Write the comment').max(4000) }).parse(req.body);
+  const row = await db.query.requisitions.findFirst({ where: eq(requisitions.id, req.params.id) });
+  if (!row) throw notFound('Requisition');
+  await mayViewRequisition(req.user, row);
+  await db.insert(requisitionComments).values({ requisitionId: row.id, userId: req.user.id, body });
+  await notifyRequisitionThread(row, req.user, body);
+  res.status(201).json(await requisitionCommentList(row.id));
 });
 
 /** Checks a requisition and works out its lines (for a project: covered by the order / accessories, or extra) and its client / site. */
@@ -585,6 +616,8 @@ const REQ_FLOW: Record<string, { from: string[]; to: string }> = {
   /** back to the requester to make amends and resubmit */
   'send-back': { from: ['PENDING'], to: 'RETURNED' },
   start: { from: ['APPROVED'], to: 'IN_PROGRESS' }, fulfil: { from: ['APPROVED', 'IN_PROGRESS'], to: 'FULFILLED' },
+  /** paused with a reason; resume puts it back where it was */
+  hold: { from: ['PENDING', 'APPROVED', 'IN_PROGRESS'], to: 'ON_HOLD' }, resume: { from: ['ON_HOLD'], to: 'PENDING' },
 };
 
 /** For a project: what can be requested — order and accessories quantities, already at site, asked for, still available. */
@@ -630,9 +663,21 @@ r.post('/requisitions/:id/:action', async (req, res) => {
   await mayActOnRequisition(req.user, row.raisedById);
   if (!flow.from.includes(row.status)) throw badRequest(`Cannot ${req.params.action.replace('-', ' ')} a ${row.status.toLowerCase()} requisition`);
   if (req.params.action === 'send-back' && !note?.trim()) throw badRequest('Write what should be changed — the requester sees your remarks');
-  const [u] = await db.update(requisitions).set({ status: flow.to, actionById: req.user.id, actionNote: note, actionAt: new Date() }).where(eq(requisitions.id, row.id)).returning();
-  await notifyUsers([row.raisedById], { title: flow.to === 'RETURNED' ? `Requisition ${row.number} sent back by ${req.user.name} — make the changes and resubmit` : `Requisition ${row.number} ${flow.to.toLowerCase().replace('_', ' ')}`, body: note ?? undefined, type: 'REQUISITION', link: `/requisitions/${row.id}`, entityType: 'REQUISITION', entityId: row.id }, req.user.id);
-  audit(req, req.params.action, 'requisition', row.id, { note });
+  if (req.params.action === 'hold' && !note?.trim()) throw badRequest('Write why it is on hold');
+  let to = flow.to;
+  if (req.params.action === 'resume') {
+    // back to the status it had when it was put on hold
+    const last = await db.select({ data: auditLogs.data }).from(auditLogs).where(and(eq(auditLogs.entity, 'requisition'), eq(auditLogs.entityId, row.id), eq(auditLogs.action, 'hold'))).orderBy(desc(auditLogs.createdAt)).limit(1);
+    to = ((last[0]?.data ?? {}) as { from?: string }).from ?? 'PENDING';
+  }
+  const [u] = await db.transaction(async (tx) => {
+    const out = await tx.update(requisitions).set({ status: to, actionById: req.user.id, actionNote: note, actionAt: new Date() }).where(eq(requisitions.id, row.id)).returning();
+    // the note goes into the comments, so the conversation is in one place
+    if (note?.trim()) await tx.insert(requisitionComments).values({ requisitionId: row.id, userId: req.user.id, body: note.trim(), action: req.params.action });
+    return out;
+  });
+  await notifyUsers([row.raisedById], { title: flow.to === 'RETURNED' ? `Requisition ${row.number} sent back by ${req.user.name} — make the changes and resubmit` : `Requisition ${row.number} ${to === 'ON_HOLD' ? 'put on hold' : req.params.action === 'resume' ? 'taken off hold' : to.toLowerCase().replace('_', ' ')} by ${req.user.name}`, body: note ?? undefined, type: 'REQUISITION', link: `/requisitions/${row.id}`, entityType: 'REQUISITION', entityId: row.id }, req.user.id);
+  audit(req, req.params.action, 'requisition', row.id, { note, from: row.status, to });
   res.json(u);
 });
 

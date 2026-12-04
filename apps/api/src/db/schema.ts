@@ -1059,7 +1059,7 @@ export const requisitions = pgTable('requisitions', {
   raisedById: text().notNull().references(() => users.id),
   description: text().notNull(),
   requiredBy: ts(),
-  status: text().notNull().default('PENDING'), // PENDING, APPROVED, REJECTED, IN_PROGRESS, FULFILLED
+  status: text().notNull().default('PENDING'), // PENDING, APPROVED, REJECTED, IN_PROGRESS, FULFILLED, RETURNED (sent back), ON_HOLD
   actionById: text(),
   actionNote: text(),
   actionAt: ts(),
@@ -1081,6 +1081,17 @@ export const requisitionItems = pgTable('requisition_items', {
   excessAction: text(), // QUOTE (client pays) | ACCESSORY (internal, add to the accessories list)
   excessStatus: text(), // PENDING, APPROVED (added to accessories), QUOTED (draft quotation made), REJECTED
   quotationId: text(),
+});
+
+/** Comments on a requisition — back and forth between the requester, approvers, stores, purchase … (send-back / hold notes too). */
+export const requisitionComments = pgTable('requisition_comments', {
+  id: id(),
+  requisitionId: text().notNull().references(() => requisitions.id, { onDelete: 'cascade' }),
+  userId: text().notNull().references(() => users.id),
+  body: text().notNull(),
+  /** null = a plain comment; otherwise the action it came with (send-back, hold, resume, reject, approve …) */
+  action: text(),
+  createdAt: createdAt(),
 });
 
 export const expenseClaims = pgTable('expense_claims', {

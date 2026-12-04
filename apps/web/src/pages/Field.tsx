@@ -337,7 +337,11 @@ export function RequisitionDetail() {
   const doAssign = useAction(() => api(`/requisitions/${id}/assign`, { method: 'PATCH', body: assign }), { success: 'Client / site assigned', invalidate: [['/requisitions']], onSuccess: () => setAssign(null) });
   if (!r) return <Spinner />;
   const mine = r.raisedById === user?.id;
-  const actions: [string, string, any][] = r.status === 'PENDING' ? [['approve', 'Approve', 'success'], ['send-back', 'Send back', 'secondary'], ['reject', 'Reject', 'danger']] : r.status === 'APPROVED' ? [['start', 'Mark in progress', 'secondary'], ['fulfil', 'Mark fulfilled', 'success'], ['reject', 'Reject', 'danger']] : r.status === 'IN_PROGRESS' ? [['fulfil', 'Mark fulfilled', 'success']] : [];
+  const hold: [string, string, any] = ['hold', 'Put on hold', 'secondary'];
+  const actions: [string, string, any][] = r.status === 'PENDING' ? [['approve', 'Approve', 'success'], ['send-back', 'Send back', 'secondary'], hold, ['reject', 'Reject', 'danger']]
+    : r.status === 'APPROVED' ? [['start', 'Mark in progress', 'secondary'], ['fulfil', 'Mark fulfilled', 'success'], hold, ['reject', 'Reject', 'danger']]
+    : r.status === 'IN_PROGRESS' ? [['fulfil', 'Mark fulfilled', 'success'], hold] : r.status === 'ON_HOLD' ? [['resume', 'Take off hold', 'primary']] : [];
+  const needsNote = (a: string) => a === 'send-back' || a === 'hold';
   const usable = ['APPROVED', 'IN_PROGRESS', 'FULFILLED'].includes(r.status);
   const q = `?requisitionId=${r.id}`;
   const convert: [string, string, string][] = [
@@ -351,8 +355,8 @@ export function RequisitionDetail() {
       <PageHeader log={<RecordLog entity="requisitions" id={r.id} createdById={r.raisedById} createdAt={r.createdAt} />} back="/requisitions" title={<>{r.number} <Status s={r.status} /></>} subtitle={`${label(r.type)} · ${r.client?.name ?? 'client not assigned'}${r.site ? ` · ${r.site.name}` : ''}`}
         actions={r.canAct && actions.length > 0 && <>
           <Input className="w-56" placeholder="Note to requester" value={note} onChange={(e) => setNote(e.target.value)} />
-          {actions.map(([a, l, v]) => <Button key={a} variant={v} loading={act.isPending} title={a === 'send-back' && !note.trim() ? 'Write what should be changed in the note first' : undefined}
-            onClick={() => (a === 'send-back' && !note.trim() ? toast.error('Write what should be changed in “Note to requester”, then Send back') : act.mutate(a))}>{l}</Button>)}
+          {actions.map(([a, l, v]) => <Button key={a} variant={v} loading={act.isPending} title={needsNote(a) && !note.trim() ? 'Write the reason in the note first' : undefined}
+            onClick={() => (needsNote(a) && !note.trim() ? toast.error(`Write ${a === 'hold' ? 'why it is on hold' : 'what should be changed'} in “Note to requester”, then ${l}`) : act.mutate(a))}>{l}</Button>)}
         </>} />
       {r.status === 'RETURNED' && (
         <div className="flex flex-wrap items-start gap-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
@@ -419,6 +423,8 @@ export function RequisitionDetail() {
         { key: 'issuedQty', label: 'Sent on challans', num: true, render: (i: any) => <span className={i.issuedQty >= (r.orderId ? i.coveredQty : i.qty) ? 'text-emerald-700' : ''}>{qty(i.issuedQty)}</span> },
       ]} /></Card>}
       {r.canDecideExcess && <ExcessCard r={r} />}
+      {r.status === 'ON_HOLD' && <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"><b>On hold</b>{r.actionBy?.name ? ` — ${r.actionBy.name}` : ''}{r.actionAt ? ` · ${fmtDateTime(r.actionAt)}` : ''}{r.actionNote && <div className="mt-1 whitespace-pre-wrap">“{r.actionNote}”</div>}</div>}
+      <RequisitionComments id={r.id} comments={r.comments ?? []} />
       {!!r.history?.length && <Card title="History"><ol className="space-y-2 text-sm">{r.history.map((h: any, k: number) => <li key={k} className="flex gap-3"><span className="w-36 shrink-0 text-slate-400">{fmtDateTime(h.at)}</span><span><b className="font-medium">{h.label}</b>{h.by ? ` — ${h.by}` : ''}{h.note && <span className="block text-slate-500">{h.note}</span>}</span></li>)}</ol></Card>}
       {!!r.docs?.length && <Card title="Documents raised from this requisition" pad={false}><Table rows={r.docs} to={(d: any) => d.link} cols={[{ key: 'kind', label: 'Document' }, { key: 'number', label: 'Number' }, { key: 'date', label: 'Date', render: (d: any) => fmtDate(d.date) }, { key: 'total', label: 'Value', num: true, render: (d: any) => (d.total != null ? inr(d.total) : '—') }, { key: 'status', label: 'Status', render: (d: any) => <Status s={d.status} /> }]} /></Card>}
       {!!r.photos.length && <Card title="Photos"><PhotoGrid photos={r.photos} /></Card>}
@@ -620,4 +626,25 @@ function inOutCols(days: number): ExportCol<any>[] {
     { key: 'noOut', label: 'Days without check-out', num: true, render: (r) => r.days.filter((d: any) => d.in && !d.out).length },
     { key: 'hours', label: 'Total hours', num: true, render: (r) => Math.round((mins(r) / 60) * 100) / 100 },
   ];
+}
+
+/** Back-and-forth on a requisition: requester, approvers, stores, purchase — send-back and hold reasons show here too. */
+const ACTION_TAG: Record<string, string> = { 'send-back': 'Sent back', hold: 'Put on hold', resume: 'Taken off hold', reject: 'Rejected', approve: 'Approved', start: 'Work started', fulfil: 'Fulfilled' };
+function RequisitionComments({ id, comments }: { id: string; comments: { id: string; body: string; action: string | null; at: string; userId: string; name: string }[] }) {
+  const { user } = useAuth();
+  const [text, setText] = useState('');
+  const send = useAction(() => api(`/requisitions/${id}/comments`, { body: { body: text } }), { invalidate: [['/requisitions']], onSuccess: () => setText('') });
+  return (
+    <Card title={<>Comments {comments.length > 0 && <Badge t="gray">{comments.length}</Badge>}</>}>
+      {comments.length ? <ol className="mb-3 space-y-2">{comments.map((c) => (
+        <li key={c.id} className={cx('rounded-md px-3 py-2 text-sm', c.userId === user?.id ? 'ml-8 bg-brand-50' : 'mr-8 bg-slate-50')}>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500"><b className="text-slate-700">{c.name}</b>{fmtDateTime(c.at)}{c.action && <Badge t={c.action === 'hold' || c.action === 'send-back' ? 'amber' : c.action === 'reject' ? 'red' : 'blue'}>{ACTION_TAG[c.action] ?? c.action}</Badge>}</div>
+          <div className="mt-0.5 whitespace-pre-wrap">{c.body}</div>
+        </li>))}</ol> : <p className="mb-3 text-sm text-slate-500">No comments yet. Ask a question or give an update — the requester, their approver and everyone who has commented are notified.</p>}
+      <div className="flex items-end gap-2">
+        <Textarea rows={2} className="flex-1" value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a comment…" />
+        <Button variant="primary" disabled={!text.trim()} loading={send.isPending} onClick={() => send.mutate(undefined)}>Send</Button>
+      </div>
+    </Card>
+  );
 }

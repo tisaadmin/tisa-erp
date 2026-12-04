@@ -2494,3 +2494,22 @@ test('Super Admin gives one person everyone\'s attendance (on top of their role)
   await ok('admin', 'PATCH', `/users/${stores.id}`, { attendanceAll: false });
   assert.ok(!(await ok('stores', 'GET', '/auth/me')).permissions.includes('attendance:view_all'));
 });
+
+test('requisition comments go back and forth; hold (with a reason) and resume back to where it was', async () => {
+  const rq = await ok('tech', 'POST', '/requisitions', { type: 'MATERIAL', priority: 'MEDIUM', siteId: ctx.site.id, description: 'Comment test', items: [{ itemId: ctx.cam.id, description: 'Cam', qty: 1, unit: 'Nos' }] });
+  await ok('tech', 'POST', `/requisitions/${rq.id}/comments`, { body: 'Needed by Friday please' });
+  const after = await ok('stores', 'POST', `/requisitions/${rq.id}/comments`, { body: 'Checking stock' });
+  assert.equal(after.length, 2); assert.equal(after[1].body, 'Checking stock');
+  assert.equal((await call('stores', 'POST', `/requisitions/${rq.id}/comments`, { body: '  ' })).status, 400);
+  const approver = 'admin';
+  assert.equal((await call(approver, 'POST', `/requisitions/${rq.id}/hold`, {})).status, 400, 'hold needs a reason');
+  await ok(approver, 'POST', `/requisitions/${rq.id}/approve`, {});
+  await ok(approver, 'POST', `/requisitions/${rq.id}/hold`, { note: 'Waiting for client confirmation' });
+  let r = await ok('tech', 'GET', `/requisitions/${rq.id}`);
+  assert.equal(r.status, 'ON_HOLD');
+  assert.ok(r.comments.some((c: any) => c.action === 'hold' && c.body === 'Waiting for client confirmation'), 'hold reason in the comments');
+  await ok(approver, 'POST', `/requisitions/${rq.id}/resume`, {});
+  r = await ok('tech', 'GET', `/requisitions/${rq.id}`);
+  assert.equal(r.status, 'APPROVED', 'back to where it was');
+  assert.ok(r.history.some((h: any) => h.label === 'Put on hold'));
+});

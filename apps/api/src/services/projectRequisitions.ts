@@ -17,7 +17,7 @@ import { priceLines } from './lines';
 import { materialKey, projectMaterialStatus } from './projectStatus';
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
-export const OPEN_REQ = ['PENDING', 'APPROVED', 'IN_PROGRESS'];
+export const OPEN_REQ = ['PENDING', 'APPROVED', 'IN_PROGRESS', 'ON_HOLD'];
 
 export type Requestable = {
   key: string; itemId: string | null; description: string; unit: string;

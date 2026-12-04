@@ -1,6 +1,8 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { Image, Pressable, ScrollView, Text, View } from 'react-native';
-import { Badge, Btn, C, Card, Screen, s, useFetch } from '../../src/components/ui';
+import { useState } from 'react';
+import { Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
+import { Badge, Btn, C, Card, Input, Screen, s, useFetch } from '../../src/components/ui';
+import { api } from '../../src/lib/api';
 import { useAuth } from '../../src/lib/auth';
 import { fileUrl } from '../../src/lib/api';
 import { fmtDate, fmtDateTime, label } from '../../src/lib/format';
@@ -29,6 +31,12 @@ export default function RequisitionScreen() {
           <Text style={{ color: '#991b1b', fontWeight: '700' }}>Sent back{r.actionBy?.name ? ` by ${r.actionBy.name}` : ''}{r.actionAt ? ` · ${fmtDateTime(r.actionAt)}` : ''}</Text>
           {!!r.actionNote && <Text style={{ color: C.text, marginTop: 4 }}>“{r.actionNote}”</Text>}
           {r.raisedById === me && <Btn title="Make changes & resubmit" icon="create" onPress={() => router.push(`/requisition/new?edit=${r.id}` as never)} />}
+        </Card>
+      )}
+      {r.status === 'ON_HOLD' && (
+        <Card>
+          <Text style={{ color: '#92400e', fontWeight: '700' }}>On hold{r.actionBy?.name ? ` — ${r.actionBy.name}` : ''}{r.actionAt ? ` · ${fmtDateTime(r.actionAt)}` : ''}</Text>
+          {!!r.actionNote && <Text style={{ color: C.text, marginTop: 4 }}>“{r.actionNote}”</Text>}
         </Card>
       )}
       {/* progress */}
@@ -80,6 +88,8 @@ export default function RequisitionScreen() {
         </Card>
       )}
 
+      <Comments id={r.id} comments={r.comments ?? []} me={me} onSent={q.reload} />
+
       {!!r.history?.length && (
         <Card title="History">
           {r.history.map((h: any, k: number) => (
@@ -113,5 +123,31 @@ function KV({ k, v, link }: { k: string; v?: string | null; link?: boolean }) {
       <Text style={[s.muted, { width: 90 }]}>{k}</Text>
       <Text style={{ flex: 1, color: link ? C.brand : C.text }}>{v ?? '—'}</Text>
     </View>
+  );
+}
+
+const ACTION_TAG: Record<string, string> = { 'send-back': 'Sent back', hold: 'Put on hold', resume: 'Taken off hold', reject: 'Rejected', approve: 'Approved', start: 'Work started', fulfil: 'Fulfilled' };
+/** Back-and-forth on the requisition — requester, approver, stores, purchase. */
+function Comments({ id, comments, me, onSent }: { id: string; comments: any[]; me?: string; onSent: () => void }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    if (!text.trim()) return;
+    setBusy(true);
+    try { await api(`/requisitions/${id}/comments`, { method: 'POST', body: { body: text.trim() } }); setText(''); onSent(); }
+    catch (e) { Alert.alert('Could not send', (e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <Card title={`Comments${comments.length ? ` (${comments.length})` : ''}`}>
+      {comments.length === 0 && <Text style={s.muted}>No comments yet. Ask a question or give an update — everyone on this requisition is notified.</Text>}
+      {comments.map((c) => (
+        <View key={c.id} style={{ marginVertical: 4, padding: 10, borderRadius: 10, backgroundColor: c.userId === me ? '#e0f2fe' : '#f1f5f9', marginLeft: c.userId === me ? 30 : 0, marginRight: c.userId === me ? 0 : 30 }}>
+          <Text style={{ fontSize: 12, color: '#64748b' }}><Text style={{ fontWeight: '700', color: C.text }}>{c.name}</Text> · {fmtDateTime(c.at)}{c.action ? ` · ${ACTION_TAG[c.action] ?? c.action}` : ''}</Text>
+          <Text style={{ color: C.text, marginTop: 2 }}>{c.body}</Text>
+        </View>
+      ))}
+      <Input value={text} onChangeText={setText} placeholder="Write a comment…" multiline style={{ minHeight: 60, marginTop: 8 }} />
+      <Btn title="Send" icon="send" busy={busy} disabled={!text.trim()} onPress={send} />
+    </Card>
   );
 }
