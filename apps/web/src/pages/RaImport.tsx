@@ -44,7 +44,7 @@ export function RaImportPage() {
   const [siteId, setSiteId] = useState<string | null>(null);
   const [siteName, setSiteName] = useState('');
   const [orderId, setOrderId] = useState<string | null>(null);
-  const [hdr, setHdr] = useState({ raNo: '', billDate: toInputDate(new Date()), gstRate: 18, mode: 'bill' as 'bill' | 'old' | 'none' });
+  const [hdr, setHdr] = useState({ raNo: '', billDate: toInputDate(new Date()), gstRate: 18, mode: 'old' as 'bill' | 'old' | 'none', invoiceNo: '' });
   const [itemsLater, setItemsLater] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -104,6 +104,7 @@ export function RaImportPage() {
     !order && siteMode === 'existing' && !siteId && 'Choose the site, or add the project as a new site',
     !order && siteMode === 'new' && siteName.trim().length < 2 && 'Enter the site name',
     !order && !can('orders:create') && 'Pick the existing order of this project (making a new order needs order rights)',
+    hdr.mode === 'old' && !(hdr.raNo || p?.doc.raNo) && 'Enter the RA bill no.',
     ...inc.filter((l) => sumPct(l) !== 100).map((l) => `${l.key}: break-up adds up to ${sumPct(l)}%`),
   ].filter(Boolean) as string[];
 
@@ -118,7 +119,7 @@ export function RaImportPage() {
         body: {
           clientId: clientMode === 'existing' ? clientId : null, newClient: clientMode === 'new' ? newClient : null,
           site: order ? (order.site ? { mode: 'existing', siteId: order.site.id } : { mode: 'none' }) : siteMode === 'existing' ? { mode: 'existing', siteId } : siteMode === 'new' ? { mode: 'new', name: siteName } : { mode: 'none' },
-          orderId, raNo: hdr.raNo || null, billDate: hdr.billDate || undefined, gstRate: hdr.gstRate, createBill: hdr.mode === 'bill', oldBill: hdr.mode === 'old', itemsLater: itemsLater && noItem.length > 0,
+          orderId, raNo: hdr.raNo || null, billDate: hdr.billDate || undefined, gstRate: hdr.gstRate, createBill: hdr.mode === 'bill', oldBill: hdr.mode === 'old', invoiceNo: hdr.mode === 'old' ? hdr.invoiceNo || null : null, itemsLater: itemsLater && noItem.length > 0,
           lines: lines.map((l) => ({ key: l.key, include: !!l.include, itemId: l.itemId ?? null, billOnly: !l.itemId && !!l.billOnly, newItem: !l.itemId && l.newItem ? { type: l.newItem.type, categoryId: l.newItem.categoryId, name: l.newItem.name } : null, description: l.description, unit: l.unit || 'Nos', qty: l.qty, rate: l.rate, stages: l.stages.map((s) => ({ stage: s.stage, percent: Number(s.percent), prevQty: s.prevQty, prevAmt: s.prevAmt, currQty: s.currQty })) })),
         },
       });
@@ -135,7 +136,7 @@ export function RaImportPage() {
     <div className="space-y-4">
       <PageHeader back="/invoices" title="RA bill from the client's sheet"
         subtitle="Upload the running-bill sheet (items with their payment break-up and Previous / Current / Cumulative quantities). Previous quantities are recorded as billed earlier; the current quantities become a draft running bill."
-        actions={p && <Button variant="primary" loading={saving} disabled={problems.length > 0} onClick={commit}>{hdr.mode === 'bill' ? 'Create RA bill' : hdr.mode === 'old' ? 'Record as old RA bill' : 'Record previous billing'}</Button>} />
+        actions={p && <Button variant="primary" loading={saving} disabled={problems.length > 0} onClick={commit}>{hdr.mode === 'bill' ? 'Create draft RA bill' : hdr.mode === 'old' ? 'Upload as submitted RA bill' : 'Record previous billing'}</Button>} />
       <Card>
         <div className="flex flex-wrap items-end gap-3">
           <Field label="RA bill sheet (.xlsx)" className="min-w-72 flex-1">
@@ -189,11 +190,12 @@ export function RaImportPage() {
                   {effSiteMode === 'order' && <p className="mt-2 text-xs text-slate-500">Site: {order?.site?.name ?? 'none'} (from the order)</p>}
                 </div>
               </div>
-              <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">
+              <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2 lg:grid-cols-5">
                 <Field label="RA bill no. (client's)" hint="Issued bills continue this numbering"><Input value={hdr.raNo} onChange={(e) => setHdr({ ...hdr, raNo: e.target.value })} /></Field>
-                <Field label="Bill date"><Input type="date" value={hdr.billDate} onChange={(e) => setHdr({ ...hdr, billDate: e.target.value })} /></Field>
+                <Field label={hdr.mode === 'old' ? 'RA bill date (as submitted)' : 'Bill date'}><Input type="date" value={hdr.billDate} onChange={(e) => setHdr({ ...hdr, billDate: e.target.value })} /></Field>
                 <Field label="GST %"><Select value={String(hdr.gstRate)} onChange={(e) => setHdr({ ...hdr, gstRate: Number(e.target.value) })} options={['0', '5', '12', '18', '28']} /></Field>
-                <Field label="This RA bill" hint={hdr.mode === 'old' ? 'Already billed to the client — all its quantities count as billed earlier; the next ERP bill is the following RA no.' : hdr.mode === 'bill' ? 'The current quantities become a draft RA bill in the ERP' : 'Only the previous quantities are recorded'}><Select value={hdr.mode} onChange={(e) => setHdr({ ...hdr, mode: e.target.value as 'bill' | 'old' | 'none' })} options={[{ value: 'bill', label: 'Bill it from the ERP (draft RA bill)' }, { value: 'old', label: 'Old RA bill — already billed to the client' }, { value: 'none', label: 'Record previous quantities only' }]} /></Field>
+                <Field label="This RA bill" hint={hdr.mode === 'old' ? 'Recorded as issued under its RA no., date and invoice no. — invoicing is done up to this bill; the next RA bill is made in the ERP' : hdr.mode === 'bill' ? 'The current quantities become a draft RA bill, numbered when issued from the ERP' : 'Only the previous quantities are recorded'}><Select value={hdr.mode} onChange={(e) => setHdr({ ...hdr, mode: e.target.value as 'bill' | 'old' | 'none' })} options={[{ value: 'old', label: 'Already made & submitted to the client' }, { value: 'bill', label: 'Not submitted yet — make a draft RA bill' }, { value: 'none', label: 'Record previous quantities only' }]} /></Field>
+                {hdr.mode === 'old' && <Field label="Invoice no. (as submitted)" hint="Blank: order no./RA-n"><Input value={hdr.invoiceNo} onChange={(e) => setHdr({ ...hdr, invoiceNo: e.target.value })} placeholder="e.g. TTS/INV/25-26/0412" /></Field>}
               </div>
             </Card>
           </div>
@@ -268,7 +270,7 @@ export function RaImportPage() {
             </div>}
             {problems.length > 0 && <ul className="text-sm text-amber-800">{problems.slice(0, 5).map((x) => <li key={x}>• {x}</li>)}{problems.length > 5 && <li>• and {problems.length - 5} more</li>}</ul>}
             {problems.length === 0 && <span className="flex items-center gap-1 text-sm text-emerald-700"><CheckCircle2 className="size-4" />Ready</span>}
-            <Button variant="primary" loading={saving} disabled={problems.length > 0} onClick={commit}>{hdr.mode === 'bill' ? 'Create RA bill' : hdr.mode === 'old' ? 'Record as old RA bill' : 'Record previous billing'}</Button>
+            <Button variant="primary" loading={saving} disabled={problems.length > 0} onClick={commit}>{hdr.mode === 'bill' ? 'Create draft RA bill' : hdr.mode === 'old' ? 'Upload as submitted RA bill' : 'Record previous billing'}</Button>
           </div>
           <p className="text-right text-xs text-slate-400">The bill is created as a draft — check it, then issue it from the invoice page. <Link className="underline" to="/invoices">Invoices</Link></p>
         </>

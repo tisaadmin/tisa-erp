@@ -220,6 +220,35 @@ r.put('/invoices/:id/lines', requirePerm('invoices:create'), async (req, res) =>
   res.json(out);
 });
 
+/**
+ * A draft RA bill that was in fact already made and submitted to the client (outside the ERP): record it as issued under its own
+ * RA no., date and invoice no. — no ERP invoice number is used. Later RA bills of the order follow it.
+ */
+r.post('/invoices/:id/record-submitted', requirePerm('invoices:create'), async (req, res) => {
+  const d = z.object({ raBillNo: z.coerce.number().int().min(1).max(999), date: z.coerce.date(), number: z.string().trim().max(60).nullish() }).parse(req.body);
+  const out = await db.transaction(async (tx) => {
+    const inv = await tx.query.invoices.findFirst({ where: eq(invoices.id, req.params.id) });
+    if (!inv) throw notFound('Invoice');
+    if (inv.status !== 'DRAFT' || inv.type !== 'RUNNING_BILL' || !inv.orderId) throw badRequest('Only a draft RA bill against an order can be recorded as already submitted');
+    const ord = await tx.query.salesOrders.findFirst({ where: eq(salesOrders.id, inv.orderId), columns: { number: true } });
+    const issued = await tx.query.invoices.findMany({ where: and(eq(invoices.orderId, inv.orderId), eq(invoices.type, 'RUNNING_BILL'), inArray(invoices.status, ['ISSUED', 'PARTIALLY_PAID', 'PAID'])), columns: { id: true, number: true, raBillNo: true } });
+    const clash = issued.find((x) => x.raBillNo === d.raBillNo);
+    if (clash) throw badRequest(`RA-${d.raBillNo} is already ${clash.number} on this order`);
+    const number = d.number || `${ord!.number}/RA-${d.raBillNo}`;
+    if (await tx.query.invoices.findFirst({ where: eq(invoices.number, number), columns: { id: true } })) throw badRequest(`Invoice no. ${number} is already in the ERP`);
+    const client = await tx.query.clients.findFirst({ where: eq(clients.id, inv.clientId), columns: { paymentTermsDays: true } });
+    const [row] = await tx.update(invoices).set({
+      status: 'ISSUED', number, raBillNo: d.raBillNo, date: d.date, dueDate: addDays(d.date, client?.paymentTermsDays ?? 30),
+      notes: `${inv.notes ? inv.notes + '\n' : ''}Recorded as already submitted to the client (before the ERP).`,
+    }).where(eq(invoices.id, inv.id)).returning();
+    const top = Math.max(d.raBillNo, ...issued.map((x) => x.raBillNo ?? 0));
+    await tx.update(salesOrders).set({ raBillOffset: Math.max(0, top - (issued.length + 1)) }).where(eq(salesOrders.id, inv.orderId));
+    return row;
+  });
+  audit(req, 'record_submitted', 'invoice', out.id, { number: out.number, raBillNo: out.raBillNo });
+  res.json(out);
+});
+
 /** Draft → Issued: assigns the final GST-compliant consecutive number. */
 r.post('/invoices/:id/issue', requirePerm('invoices:create'), async (req, res) => {
   const inv = await db.transaction(async (tx) => {
