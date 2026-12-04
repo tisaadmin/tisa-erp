@@ -2470,7 +2470,11 @@ test('draft RA bill: quantities can be changed (0 takes a line off), never beyon
   await ok('accounts', 'PUT', `/invoices/${d.id}/lines`, { lines: [{ orderItemId: cam.id, stage: 'DELIVERY', qty: 0 }, { orderItemId: nvr.id, stage: 'INSTALLATION', qty: 3 }] });
   const inv2 = await ok('accounts', 'GET', `/invoices/${d.id}`);
   assert.equal(inv2.items.length, 1); assert.equal(inv2.taxable, 3 * 5000 * 0.4);
-  await ok('accounts', 'POST', `/invoices/${d.id}/issue`, {});
+  await ok('accounts', 'PATCH', `/invoices/${d.id}/date`, { date: '2026-10-31' });
+  assert.equal(String((await ok('accounts', 'GET', `/invoices/${d.id}`)).date).slice(0, 10), '2026-10-31');
+  const issued2 = await ok('accounts', 'POST', `/invoices/${d.id}/issue`, {});
+  assert.equal(String(issued2.date).slice(0, 10), '2026-10-31', 'issued with the date set on the draft');
+  assert.equal((await call('accounts', 'PATCH', `/invoices/${d.id}/date`, { date: '2026-11-01' })).status, 400, 'issued: date locked');
   assert.equal((await call('accounts', 'PUT', `/invoices/${d.id}/lines`, { lines: [{ orderItemId: nvr.id, stage: 'INSTALLATION', qty: 1 }] })).status, 400, 'issued: locked');
 });
 

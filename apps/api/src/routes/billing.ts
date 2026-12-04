@@ -261,6 +261,18 @@ r.post('/invoices/:id/issue', requirePerm('invoices:create'), async (req, res) =
 });
 
 /** Foreign-currency bill: the exchange rate (INR per unit) for the books — entered per bill, also correctable after issue. */
+/** Draft invoice / RA bill: change its date (and due date). The date it carries is the date it is issued with. */
+r.patch('/invoices/:id/date', requirePerm('invoices:create'), async (req, res) => {
+  const d = z.object({ date: z.coerce.date(), dueDate: z.coerce.date().nullish() }).parse(req.body);
+  const inv = await db.query.invoices.findFirst({ where: eq(invoices.id, req.params.id) });
+  if (!inv) throw notFound('Invoice');
+  if (inv.status !== 'DRAFT') throw badRequest('Only a draft can be re-dated — the bill is issued');
+  const client = await db.query.clients.findFirst({ where: eq(clients.id, inv.clientId), columns: { paymentTermsDays: true } });
+  const [row] = await db.update(invoices).set({ date: d.date, dueDate: d.dueDate ?? addDays(d.date, client?.paymentTermsDays ?? 30) }).where(eq(invoices.id, inv.id)).returning();
+  audit(req, 'date', 'invoice', inv.id, { from: inv.date, to: d.date });
+  res.json(row);
+});
+
 r.patch('/invoices/:id/exchange-rate', requirePerm('invoices:create'), async (req, res) => {
   const { exchangeRate } = z.object({ exchangeRate: z.coerce.number().positive() }).parse(req.body);
   const inv = await db.query.invoices.findFirst({ where: eq(invoices.id, req.params.id), columns: { id: true, currency: true, status: true } });

@@ -147,7 +147,7 @@ export function InvoiceDetail() {
       {inv.status === 'DRAFT' && <div className="rounded-md bg-amber-50 px-4 py-2 text-sm text-amber-800">Draft — the GST invoice number is assigned when you issue it, so numbering stays consecutive.</div>}
       {inv.currency !== 'INR' && <ExchangeRate inv={inv} editable={inv.status !== 'CANCELLED' && can('invoices:create')} />}
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card title="Details" className="lg:col-span-2"><KV cols={3} items={[['Date', fmtDate(inv.date)], ['Due', fmtDate(inv.dueDate)], ['Place of supply', inv.placeOfSupply], ['Tax', inv.isInterState ? 'IGST' : 'CGST + SGST'], ['Billing GSTIN', inv.billingGstin], ['Site', inv.site?.name], ['Client PO', inv.order?.clientPoNo]]} /></Card>
+        <Card title="Details" className="lg:col-span-2"><KV cols={3} items={[['Date', inv.status === 'DRAFT' && can('invoices:create') ? <DraftDate inv={inv} /> : fmtDate(inv.date)], ['Due', fmtDate(inv.dueDate)], ['Place of supply', inv.placeOfSupply], ['Tax', inv.isInterState ? 'IGST' : 'CGST + SGST'], ['Billing GSTIN', inv.billingGstin], ['Site', inv.site?.name], ['Client PO', inv.order?.clientPoNo]]} /></Card>
         <Card title="Payment"><KV cols={2} items={[['Total', money(inv.total, inv.currency)], ['Received', money(inv.amountPaid, inv.currency)], ['Balance', <span className={balance > 0 ? 'text-red-600' : 'text-emerald-700'}>{money(balance, inv.currency)}</span>]]} /></Card>
       </div>
       <DocLines doc={inv} editLine={inv.status === 'DRAFT' && can('invoices:create') ? { desc: (l) => <DraftLineText invoiceId={inv.id} line={l} />, hsn: (l) => <DraftLineHsn invoiceId={inv.id} line={l} /> } : undefined} />
@@ -285,4 +285,11 @@ function EditRaQuantities({ inv }: { inv: any }) {
       </>}
     </Modal>
   </>;
+}
+
+/** Draft: the bill date can be changed (e.g. an RA bill uploaded today that belongs to an earlier date). */
+function DraftDate({ inv }: { inv: any }) {
+  const [v, setV] = useState(toInputDate(new Date(inv.date)));
+  const save = useAction((date: string) => api(`/invoices/${inv.id}/date`, { method: 'PATCH', body: { date } }), { success: 'Bill date changed', invalidate: [['/invoices']] });
+  return <Input type="date" className="w-40 py-1" value={v} onChange={(e) => { setV(e.target.value); if (e.target.value) save.mutate(e.target.value); }} />;
 }
