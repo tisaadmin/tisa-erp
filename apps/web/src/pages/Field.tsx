@@ -255,7 +255,7 @@ export function RequisitionsPage() {
   const [sp, setSp] = useSearchParams();
   const sites = useSites();
   const items = useItems();
-  const [q, setQ] = useListQuery({ page: 1, pageSize: 50, status: 'PENDING,RETURNED,APPROVED,IN_PROGRESS' });
+  const [q, setQ] = useListQuery({ page: 1, pageSize: 50, status: 'PENDING,RETURNED,APPROVED,IN_PROGRESS,ON_HOLD' });
   const list = useGet<Page<any>>('/requisitions', q, { refetchInterval: 60_000 });
   const [form, setForm] = useState<any>(null);
   const projects = useGet<{ id: string; number: string; site: { name: string } | null; client: { name: string } }[]>(form ? '/projects' : null, { all: can('orders:view') ? 1 : undefined });
@@ -269,7 +269,7 @@ export function RequisitionsPage() {
         actions={can('requisitions:create') && <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setForm({ type: 'MATERIAL', priority: 'MEDIUM', description: '', items: [{ itemId: null, description: '', qty: 1, unit: 'Nos' }] })}>New requisition</Button>} />
       <Card pad={false}>
         <div className="flex flex-wrap gap-2 border-b border-slate-100 p-3">
-          <Select className="w-56" value={q.status} onChange={(e) => setQ({ ...q, status: e.target.value, page: 1 })} options={[{ value: 'PENDING,RETURNED,APPROVED,IN_PROGRESS', label: 'Open' }, ...['PENDING', 'RETURNED', 'APPROVED', 'IN_PROGRESS', 'FULFILLED', 'REJECTED'].map((s) => ({ value: s, label: s === 'RETURNED' ? 'Sent back' : label(s) }))]} placeholder="All" />
+          <Select className="w-56" value={q.status} onChange={(e) => setQ({ ...q, status: e.target.value, page: 1 })} options={[{ value: 'PENDING,RETURNED,APPROVED,IN_PROGRESS,ON_HOLD', label: 'Open' }, ...['PENDING', 'RETURNED', 'ON_HOLD', 'APPROVED', 'IN_PROGRESS', 'FULFILLED', 'REJECTED'].map((s) => ({ value: s, label: s === 'RETURNED' ? 'Sent back' : label(s) }))]} placeholder="All" />
           <Select className="w-44" value={q.type ?? ''} onChange={(e) => setQ({ ...q, type: e.target.value, page: 1 })} options={['MATERIAL', 'PENDING_WORK', 'REPAIR']} placeholder="All types" />
           <label className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={q.unassigned === '1'} onChange={(e) => setQ({ ...q, unassigned: e.target.checked ? '1' : '', page: 1 })} /> Site not assigned</label>
           <DateFilter value={{ from: q.from, to: q.to, dateMode: q.dateMode }} onChange={(v) => setQ({ ...q, from: v.from ?? '', to: v.to ?? '', dateMode: v.dateMode ?? '', page: 1 })} />
@@ -326,10 +326,13 @@ export function RequisitionDetail() {
   const { id } = useParams();
   const { can, user } = useAuth();
   const [edit, setEdit] = useState<any>(null);
-  const resubmit = useAction(() => api(`/requisitions/${id}`, { method: 'PUT', body: {
+  const sites = useSites();
+  const projects = useGet<{ id: string; number: string; site: { name: string } | null; client: { name: string } }[]>(edit?.correct ? '/projects' : null, { all: 1 });
+  const resubmit = useAction(() => api(edit.correct ? `/requisitions/${id}/correct` : `/requisitions/${id}`, { method: 'PUT', body: {
     type: edit.type, priority: edit.priority, description: edit.description, siteId: edit.orderId ? null : edit.siteId, clientId: edit.clientId, orderId: edit.orderId, ticketId: edit.ticketId,
-    items: edit.type === 'MATERIAL' ? edit.items.filter((i: any) => i.description && Number(i.qty) > 0).map((i: any) => ({ itemId: i.itemId, description: i.description, qty: Number(i.qty), unit: i.unit, excessAction: i.excessAction })) : [],
-  } }), { success: 'Resubmitted — the approver has been notified', invalidate: [['/requisitions']], onSuccess: () => setEdit(null) });
+    items: edit.type === 'MATERIAL' ? edit.items.filter((i: any) => i.description && Number(i.qty) > 0).map((i: any) => ({ itemId: i.itemId, description: i.description, qty: Number(i.qty), unit: i.unit, excessAction: i.excessAction ?? (edit.correct && edit.orderId ? 'ACCESSORY' : null) })) : [],
+  } }), { success: edit?.correct ? 'Requisition corrected' : 'Resubmitted — the approver has been notified', invalidate: [['/requisitions'], ['/projects']], onSuccess: () => setEdit(null) });
+  const startEdit = (correct: boolean) => setEdit({ ...r, correct, items: r.items.map((i: any) => ({ itemId: i.itemId, description: i.description, qty: i.qty, unit: i.unit, excessAction: i.excessAction, issuedQty: i.issuedQty })) });
   const { data: r } = useGet<any>(`/requisitions/${id}`);
   const [note, setNote] = useState('');
   const [assign, setAssign] = useState<{ clientId: string | null; siteId: string | null } | null>(null);
@@ -353,11 +356,11 @@ export function RequisitionDetail() {
   return (
     <div className="space-y-4">
       <PageHeader log={<RecordLog entity="requisitions" id={r.id} createdById={r.raisedById} createdAt={r.createdAt} />} back="/requisitions" title={<>{r.number} <Status s={r.status} /></>} subtitle={`${label(r.type)} · ${r.client?.name ?? 'client not assigned'}${r.site ? ` · ${r.site.name}` : ''}`}
-        actions={r.canAct && actions.length > 0 && <>
+        actions={<>{!!user?.permissions.includes('*') && r.status !== 'REJECTED' && <Button onClick={() => startEdit(true)}>Edit (Super Admin)</Button>}{r.canAct && actions.length > 0 && <>
           <Input className="w-56" placeholder="Note to requester" value={note} onChange={(e) => setNote(e.target.value)} />
           {actions.map(([a, l, v]) => <Button key={a} variant={v} loading={act.isPending} title={needsNote(a) && !note.trim() ? 'Write the reason in the note first' : undefined}
             onClick={() => (needsNote(a) && !note.trim() ? toast.error(`Write ${a === 'hold' ? 'why it is on hold' : 'what should be changed'} in “Note to requester”, then ${l}`) : act.mutate(a))}>{l}</Button>)}
-        </>} />
+        </>}</>} />
       {r.status === 'RETURNED' && (
         <div className="flex flex-wrap items-start gap-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
           <div className="flex-1">
@@ -368,10 +371,21 @@ export function RequisitionDetail() {
           {mine && <Button variant="primary" onClick={() => setEdit({ ...r, items: r.items.map((i: any) => ({ itemId: i.itemId, description: i.description, qty: i.qty, unit: i.unit, excessAction: i.excessAction })) })}>Make changes & resubmit</Button>}
         </div>
       )}
-      <Modal open={!!edit} onClose={() => setEdit(null)} title={`Change ${r.number} and resubmit`} wide
-        footer={<><Button onClick={() => setEdit(null)}>Cancel</Button><Button variant="primary" loading={resubmit.isPending} disabled={!edit?.description?.trim()} onClick={() => resubmit.mutate(undefined)}>Resubmit</Button></>}>
+      <Modal open={!!edit} onClose={() => setEdit(null)} title={edit?.correct ? `Correct ${r.number} (Super Admin)` : `Change ${r.number} and resubmit`} wide
+        footer={<><Button onClick={() => setEdit(null)}>Cancel</Button><Button variant="primary" loading={resubmit.isPending} disabled={!edit?.description?.trim()} onClick={() => resubmit.mutate(undefined)}>{edit?.correct ? 'Save correction' : 'Resubmit'}</Button></>}>
         {edit && <div className="space-y-3">
-          {r.actionNote && <div className="rounded bg-red-50 px-3 py-2 text-sm text-red-900">Asked for: “{r.actionNote}”</div>}
+          {!edit.correct && r.actionNote && <div className="rounded bg-red-50 px-3 py-2 text-sm text-red-900">Asked for: “{r.actionNote}”</div>}
+          {edit.correct && <>
+            <p className="rounded bg-sky-50 px-3 py-2 text-sm text-sky-800">The status stays <b>{label(r.status)}</b>. Quantities already sent on challans stay with their line — a line cannot go below what was sent.</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Project (order)" hint="The site and client come from the project">
+                <Combo options={(projects.data ?? []).map((p) => ({ value: p.id, label: p.site?.name ?? p.number, sub: `${p.number} · ${p.client.name}` }))} value={edit.orderId ?? null} onChange={(v) => setEdit({ ...edit, orderId: v, siteId: v ? null : edit.siteId })} placeholder="Not for a project" />
+              </Field>
+              <Field label="Site" hint={edit.orderId ? 'From the project' : 'Pick the right site'}>
+                <Combo disabled={!!edit.orderId} options={(sites.data?.data ?? []).map((s) => ({ value: s.id, label: s.name, sub: s.client?.name }))} value={edit.orderId ? null : edit.siteId ?? null} onChange={(v) => setEdit({ ...edit, siteId: v, clientId: (sites.data?.data ?? []).find((s) => s.id === v)?.clientId ?? edit.clientId })} />
+              </Field>
+            </div>
+          </>}
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Priority"><Select value={edit.priority} onChange={(e) => setEdit({ ...edit, priority: e.target.value })} options={['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']} /></Field>
             <Field label="Type"><Select value={edit.type} onChange={(e) => setEdit({ ...edit, type: e.target.value })} options={['MATERIAL', 'PENDING_WORK', 'REPAIR'].map((x) => ({ value: x, label: label(x) }))} /></Field>
@@ -384,6 +398,8 @@ export function RequisitionDetail() {
                 <Input className="flex-1" value={i.description} placeholder="Description" onChange={(e) => setEdit({ ...edit, items: edit.items.map((x: any, j: number) => (j === k ? { ...x, description: e.target.value } : x)) })} />
                 <Input className="w-24 text-right" type="number" min={0} step="any" value={i.qty} onChange={(e) => setEdit({ ...edit, items: edit.items.map((x: any, j: number) => (j === k ? { ...x, qty: e.target.value } : x)) })} />
                 <Input className="w-20" value={i.unit} onChange={(e) => setEdit({ ...edit, items: edit.items.map((x: any, j: number) => (j === k ? { ...x, unit: e.target.value } : x)) })} />
+                {edit.correct && edit.orderId && <Select className="w-44" value={i.excessAction ?? 'ACCESSORY'} onChange={(e) => setEdit({ ...edit, items: edit.items.map((x: any, j: number) => (j === k ? { ...x, excessAction: e.target.value } : x)) })} options={[{ value: 'ACCESSORY', label: 'Extra: internal' }, { value: 'QUOTE', label: 'Extra: client pays' }]} />}
+                {Number(i.issuedQty) > 0 && <span className="text-xs text-slate-500">{i.issuedQty} sent</span>}
                 <button type="button" className="text-slate-400 hover:text-red-600" onClick={() => setEdit({ ...edit, items: edit.items.filter((_: any, j: number) => j !== k) })} aria-label="Remove">✕</button>
               </div>
             ))}</div>
@@ -629,7 +645,7 @@ function inOutCols(days: number): ExportCol<any>[] {
 }
 
 /** Back-and-forth on a requisition: requester, approvers, stores, purchase — send-back and hold reasons show here too. */
-const ACTION_TAG: Record<string, string> = { 'send-back': 'Sent back', hold: 'Put on hold', resume: 'Taken off hold', reject: 'Rejected', approve: 'Approved', start: 'Work started', fulfil: 'Fulfilled' };
+const ACTION_TAG: Record<string, string> = { correct: 'Corrected', 'send-back': 'Sent back', hold: 'Put on hold', resume: 'Taken off hold', reject: 'Rejected', approve: 'Approved', start: 'Work started', fulfil: 'Fulfilled' };
 function RequisitionComments({ id, comments }: { id: string; comments: { id: string; body: string; action: string | null; at: string; userId: string; name: string }[] }) {
   const { user } = useAuth();
   const [text, setText] = useState('');

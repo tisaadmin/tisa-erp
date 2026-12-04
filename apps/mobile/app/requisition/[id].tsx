@@ -126,7 +126,7 @@ function KV({ k, v, link }: { k: string; v?: string | null; link?: boolean }) {
   );
 }
 
-const ACTION_TAG: Record<string, string> = { 'send-back': 'Sent back', hold: 'Put on hold', resume: 'Taken off hold', reject: 'Rejected', approve: 'Approved', start: 'Work started', fulfil: 'Fulfilled' };
+const ACTION_TAG: Record<string, string> = { correct: 'Corrected', 'send-back': 'Sent back', hold: 'Put on hold', resume: 'Taken off hold', reject: 'Rejected', approve: 'Approved', start: 'Work started', fulfil: 'Fulfilled' };
 /** Back-and-forth on the requisition — requester, approver, stores, purchase. */
 function Comments({ id, comments, me, onSent }: { id: string; comments: any[]; me?: string; onSent: () => void }) {
   const [text, setText] = useState('');

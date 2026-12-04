@@ -466,7 +466,7 @@ r.get('/requisitions/:id', requirePerm('requisitions:view'), async (req, res) =>
     .where(and(eq(auditLogs.entity, 'requisition'), eq(auditLogs.entityId, row.id))).orderBy(asc(auditLogs.createdAt));
   const who = [...new Set([...logs.map((l) => l.userId), row.actionById].filter((x): x is string => !!x))];
   const names = new Map((who.length ? await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, who)) : []).map((u) => [u.id, u.name]));
-  const LABEL: Record<string, string> = { hold: 'Put on hold', resume: 'Taken off hold', create: 'Raised', approve: 'Approved', reject: 'Rejected', 'send-back': 'Sent back', resubmit: 'Changed & resubmitted', start: 'Work started', fulfil: 'Marked fulfilled', assign: 'Client / site assigned', excess: 'Extra quantities decided' };
+  const LABEL: Record<string, string> = { correct: 'Corrected by the Super Admin', hold: 'Put on hold', resume: 'Taken off hold', create: 'Raised', approve: 'Approved', reject: 'Rejected', 'send-back': 'Sent back', resubmit: 'Changed & resubmitted', start: 'Work started', fulfil: 'Marked fulfilled', assign: 'Client / site assigned', excess: 'Extra quantities decided' };
   const history = [
     ...(logs.some((l) => l.action === 'create') ? [] : [{ at: row.createdAt, label: 'Raised', by: row.raisedBy.name, note: null as string | null }]),
     ...logs.filter((l) => LABEL[l.action]).map((l) => ({ at: l.at, label: LABEL[l.action], by: l.userId ? names.get(l.userId) ?? null : null, note: ((l.data ?? {}) as { note?: string | null }).note ?? null })),
@@ -508,7 +508,7 @@ r.post('/requisitions/:id/comments', requirePerm('requisitions:view'), async (re
 });
 
 /** Checks a requisition and works out its lines (for a project: covered by the order / accessories, or extra) and its client / site. */
-async function prepareRequisition(d: z.infer<typeof reqSchema>) {
+async function prepareRequisition(d: z.infer<typeof reqSchema>, excludeRequisitionId?: string) {
   if (d.type === 'MATERIAL' && !d.items.length) throw badRequest('Add at least one material line');
   let lines = d.items.map((i) => ({ ...i, excessAction: null as 'QUOTE' | 'ACCESSORY' | 'ORDER_QTY' | null, coveredQty: i.qty, excessQty: 0, excessStatus: null as string | null }));
   if (d.orderId) {
@@ -517,7 +517,7 @@ async function prepareRequisition(d: z.infer<typeof reqSchema>) {
     if (['CANCELLED', 'CLOSED', 'DRAFT'].includes(o.status)) throw badRequest(o.status === 'DRAFT' ? `Order ${o.number} is still a draft — confirm it first` : `Order ${o.number} is ${o.status.toLowerCase()}`);
     if (d.siteId && o.siteId && d.siteId !== o.siteId) throw badRequest(`The site comes from order ${o.number}`);
     d.siteId = o.siteId ?? d.siteId; d.clientId = o.clientId;
-    if (d.type === 'MATERIAL') lines = (await classifyProjectLines(db, o.id, d.items.map((i) => ({ ...i, excessAction: i.excessAction ?? null })))).lines;
+    if (d.type === 'MATERIAL') lines = (await classifyProjectLines(db, o.id, d.items.map((i) => ({ ...i, excessAction: i.excessAction ?? null })), excludeRequisitionId)).lines;
   }
   const site = d.siteId ? await db.query.sites.findFirst({ where: eq(sites.id, d.siteId) }) : null;
   if (d.siteId && !site) throw badRequest('Site not found');
@@ -525,6 +525,47 @@ async function prepareRequisition(d: z.infer<typeof reqSchema>) {
   if (clientId && !site && !(await db.query.clients.findFirst({ where: eq(clients.id, clientId), columns: { id: true } }))) throw badRequest('Client not found');
   return { lines, site, clientId };
 }
+
+/**
+ * Super Admin: correct a requisition at any stage (e.g. approved against the wrong site or project, wrong quantities).
+ * The status stays as it is. What has already gone out on challans stays with its line — a line cannot drop below it or be removed.
+ */
+r.put('/requisitions/:id/correct', async (req, res) => {
+  if (!isSuperAdminPerms(req.user.permissions)) throw forbidden('Only the Super Admin can correct a requisition');
+  const row = await db.query.requisitions.findFirst({ where: eq(requisitions.id, req.params.id), with: { items: true } });
+  if (!row) throw notFound('Requisition');
+  if (row.status === 'REJECTED') throw badRequest('This requisition was rejected — raise a new one');
+  const d = reqSchema.parse(req.body);
+  if (!d.orderId && !d.siteId && !d.clientId) throw badRequest('Choose the project, or the client / site');
+  const { lines, clientId } = await prepareRequisition(d, row.id);
+  // carry what was already sent (and decided) over to the matching corrected line
+  const left = [...row.items];
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const rows = lines.map((l) => {
+    const k = left.findIndex((o) => (l.itemId && o.itemId === l.itemId) || (!l.itemId && norm(o.description) === norm(l.description)));
+    const was = k >= 0 ? left.splice(k, 1)[0] : null;
+    if (was && l.qty + 1e-9 < Number(was.issuedQty)) throw badRequest(`${l.description}: ${was.issuedQty} ${was.unit} already sent on challans — the quantity cannot be less`);
+    const keepDecision = !!was && !!was.excessStatus && was.excessStatus !== 'PENDING' && l.excessQty <= Number(was.excessQty) + 1e-9;
+    return {
+      itemId: l.itemId ?? null, description: l.description, qty: l.qty, unit: l.unit, requisitionId: row.id, issuedQty: was ? Number(was.issuedQty) : 0,
+      coveredQty: l.coveredQty, excessQty: l.excessQty,
+      excessAction: keepDecision ? was!.excessAction : l.excessAction, excessStatus: keepDecision ? was!.excessStatus : l.excessStatus, quotationId: keepDecision ? was!.quotationId : null,
+    };
+  });
+  const sentGone = left.filter((o) => Number(o.issuedQty) > 0);
+  if (sentGone.length) throw badRequest(`${sentGone.map((o) => o.description).join(', ')}: already sent on challans — keep the line`);
+  await db.transaction(async (tx) => {
+    await tx.update(requisitions).set({ type: d.type, priority: d.priority, siteId: d.siteId ?? null, clientId, orderId: d.orderId ?? null, ticketId: d.ticketId ?? row.ticketId, description: d.description, requiredBy: d.requiredBy ?? null }).where(eq(requisitions.id, row.id));
+    await tx.delete(requisitionItems).where(eq(requisitionItems.requisitionId, row.id));
+    if (rows.length) await tx.insert(requisitionItems).values(rows);
+    await tx.insert(requisitionComments).values({ requisitionId: row.id, userId: req.user.id, body: 'Corrected by the Super Admin (project / site / lines).', action: 'correct' });
+  });
+  audit(req, 'correct', 'requisition', row.id, {
+    before: { siteId: row.siteId, clientId: row.clientId, orderId: row.orderId, items: row.items.map((i) => ({ d: i.description, q: i.qty })) },
+    after: { siteId: d.siteId ?? null, clientId, orderId: d.orderId ?? null, items: rows.map((i) => ({ d: i.description, q: i.qty })) },
+  });
+  res.json(await db.query.requisitions.findFirst({ where: eq(requisitions.id, row.id), with: { items: true } }));
+});
 
 /** The requester makes the changes asked for on a sent-back requisition and resubmits it — same number, back to the approvers. */
 r.put('/requisitions/:id', async (req, res) => {

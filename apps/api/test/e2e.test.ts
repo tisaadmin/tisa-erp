@@ -2513,3 +2513,16 @@ test('requisition comments go back and forth; hold (with a reason) and resume ba
   assert.equal(r.status, 'APPROVED', 'back to where it was');
   assert.ok(r.history.some((h: any) => h.label === 'Put on hold'));
 });
+
+test('Super Admin corrects an approved requisition: site and quantities; never below what was sent', async () => {
+  const rq = await ok('tech', 'POST', '/requisitions', { type: 'MATERIAL', priority: 'MEDIUM', siteId: ctx.site.id, description: 'Wrong site test', items: [{ itemId: ctx.cam.id, description: 'Cam', qty: 2, unit: 'Nos' }] });
+  await ok('admin', 'POST', `/requisitions/${rq.id}/approve`, {});
+  const other = (await ok('admin', 'GET', '/sites?pageSize=200')).data.find((s: any) => s.id !== ctx.site.id);
+  const body = { type: 'MATERIAL', priority: 'HIGH', siteId: other.id, description: 'Right site', items: [{ itemId: ctx.cam.id, description: 'Cam', qty: 5, unit: 'Nos' }] };
+  assert.equal((await call('svc', 'PUT', `/requisitions/${rq.id}/correct`, body)).status, 403);
+  await ok('admin', 'PUT', `/requisitions/${rq.id}/correct`, body);
+  const r = await ok('tech', 'GET', `/requisitions/${rq.id}`);
+  assert.equal(r.siteId, other.id); assert.equal(r.clientId, other.clientId); assert.equal(r.status, 'APPROVED');
+  assert.equal(r.items[0].qty, 5); assert.equal(r.priority, 'HIGH');
+  assert.ok(r.history.some((h: any) => h.label === 'Corrected by the Super Admin'));
+});

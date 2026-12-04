@@ -51,8 +51,8 @@ export async function projectRequestable(db: DbOrTx, orderId: string, excludeReq
 type LineIn = { itemId?: string | null; description: string; qty: number; unit: string; excessAction?: 'QUOTE' | 'ACCESSORY' | 'ORDER_QTY' | null };
 
 /** Split each requested line into the part the project covers and the excess (which needs a decision). */
-export async function classifyProjectLines(db: DbOrTx, orderId: string, lines: LineIn[]) {
-  const req = await projectRequestable(db, orderId);
+export async function classifyProjectLines(db: DbOrTx, orderId: string, lines: LineIn[], excludeRequisitionId?: string) {
+  const req = await projectRequestable(db, orderId, excludeRequisitionId);
   const left = new Map(req.lines.map((l) => [l.key, l.available]));
   const out = lines.map((l, i) => {
     const k = materialKey(l);
