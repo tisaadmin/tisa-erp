@@ -1,6 +1,6 @@
 import { RecordTeam } from '../components/RecordTeam';
 import { RecordLog } from '../components/RecordLog';
-import { FileDown, Plus, Receipt, Truck, Upload } from 'lucide-react';
+import { FileDown, Pencil, Plus, Receipt, Truck, Upload } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -514,7 +514,7 @@ export function OrderDetail() {
                 <tr key={l.orderItemId}>
                   <td className="max-w-xs">{l.description}<div className="text-xs text-slate-400">{money(l.rate, o.currency)} / {l.unit}</div></td>
                   <td className="num">{qty(l.qty)}</td>
-                  <td className={cx('num', l.deliveredQty >= l.qty ? 'text-emerald-700' : '')}>{superAdmin ? <button className="hover:underline" title="Correct delivered / installed (Super Admin)" onClick={() => setProgress({ id: l.orderItemId, description: l.description, installedQty: l.installedQty, deliveredQty: l.deliveredQty, max: certified ? Infinity : l.qty })}>{qty(l.deliveredQty)}</button> : qty(l.deliveredQty)}</td>
+                  <td className={cx('num', l.deliveredQty >= l.qty ? 'text-emerald-700' : '')}>{superAdmin ? <button className="inline-flex items-center gap-1 text-brand-700 underline decoration-dotted underline-offset-2 hover:decoration-solid" title="Correct delivered / installed (Super Admin)" onClick={() => setProgress({ id: l.orderItemId, description: l.description, installedQty: l.installedQty, deliveredQty: l.deliveredQty, max: certified ? Infinity : l.qty })}>{qty(l.deliveredQty)}<Pencil className="size-3" /></button> : qty(l.deliveredQty)}</td>
                   <td className="num">{can('orders:edit') ? <button className="text-brand-700 hover:underline" onClick={() => setProgress({ id: l.orderItemId, description: l.description, installedQty: l.installedQty, ...(superAdmin ? { deliveredQty: l.deliveredQty } : {}), max: superAdmin && certified ? Infinity : l.qty })}>{qty(l.installedQty)}</button> : qty(l.installedQty)}</td>
                   {stages.map((st) => {
                     const s = l.stages.find((x) => x.stage === st.stage);
