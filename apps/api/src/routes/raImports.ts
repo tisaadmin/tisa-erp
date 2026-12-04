@@ -113,6 +113,8 @@ const commitSchema = z.object({
   raNo: z.string().trim().nullish(),
   billDate: z.coerce.date().optional(),
   createBill: z.boolean().default(true),
+  /** this RA bill was already billed to the client before the ERP: its current quantities are recorded as billed earlier too (no ERP bill) */
+  oldBill: z.boolean().default(false),
   gstRate: z.coerce.number().min(0).max(40),
   lines: z.array(z.object({
     /** the inventory item this line is (mandatory: an existing item, or a new one to add) */
@@ -235,11 +237,11 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
       orderId = o.id; orderNumber = o.number; created = true;
     }
     // RA numbering continues from the client's sheet
-    if (raNum > 1) {
+    if (raNum > 1 || (d.oldBill && raNum > 0)) {
       const o = await tx.query.salesOrders.findFirst({ where: eq(salesOrders.id, orderId), columns: { raBillOffset: true } });
       const issued = await tx.$count(invoices, and(eq(invoices.orderId, orderId), eq(invoices.type, 'RUNNING_BILL'), inArray(invoices.status, ['ISSUED', 'PARTIALLY_PAID', 'PAID'])));
-      // this sheet's bill becomes RA no. raNum when issued
-      const want = raNum - 1 - issued;
+      // this sheet's bill becomes RA no. raNum when issued — or, an old bill already given to the client, the next one is raNum + 1
+      const want = raNum - (d.oldBill ? 0 : 1) - issued;
       if (want > (o?.raBillOffset ?? 0)) await tx.update(salesOrders).set({ raBillOffset: want }).where(eq(salesOrders.id, orderId));
     }
 
@@ -295,14 +297,16 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
     for (const { l, it } of pairs) {
       const bl = statusOf.get(it.id);
       for (const s of l.stages) {
-        if (!(s.prevQty > 0)) continue;
+        // an old RA bill (already billed to the client): its current quantity was billed before the ERP too
+        const upto = d.oldBill ? r3(s.prevQty + s.currQty) : s.prevQty;
+        if (!(upto > 0)) continue;
         const stage = bl?.stages.find((x) => x.stage === s.stage);
         if (!stage) throw badRequest(`${l.key}: ${s.stage} is not in the payment schedule of the order line`);
-        const extra = r3(s.prevQty - stage.billedQty);
+        const extra = r3(upto - stage.billedQty);
         if (extra <= 0) continue;
         const full = r2((l.rate * s.percent * extra) / 100);
-        const taxable = extra === s.prevQty && s.prevAmt != null ? r2(s.prevAmt) : full;
-        openingRows.push({ orderId, orderItemId: it.id, milestone: s.stage, qty: extra, taxable, source: `${raLabel} sheet — previous quantity`, createdById: userId });
+        const taxable = !d.oldBill && extra === s.prevQty && s.prevAmt != null ? r2(s.prevAmt) : full;
+        openingRows.push({ orderId, orderItemId: it.id, milestone: s.stage, qty: extra, taxable, source: d.oldBill ? `${raLabel} — billed to the client before the ERP` : `${raLabel} sheet — previous quantity`, createdById: userId });
       }
     }
     if (openingRows.length) await tx.insert(billingOpenings).values(openingRows);
@@ -310,7 +314,7 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
     // ── current quantities → draft running bill
     let invoice: { id: string; total: number } | null = null;
     const billLines = pairs.flatMap(({ l, it }) => l.stages.filter((s) => s.currQty > 0).map((s) => ({ orderItemId: it.id, stage: s.stage, qty: s.currQty })));
-    if (d.createBill && billLines.length) {
+    if (d.createBill && !d.oldBill && billLines.length) {
       const inv = await createRunningBill(tx, {
         orderId, date: d.billDate, proforma: false, lines: billLines,
         notes: [`${raLabel}${doc.billMonth ? ` · bill month ${doc.billMonth}` : ''}`, doc.project ? `Project: ${doc.project}` : null].filter(Boolean).join('\n'),
