@@ -422,10 +422,10 @@ export function OrderDetail() {
   const billing = useGet<Billing>(`/orders/${id}/billing`);
   const invoices = useGet<Page<any>>('/invoices', { orderId: id, pageSize: 100 });
   const pos = useGet<Page<any>>(can('purchase_orders:view') ? '/purchase-orders' : null, { salesOrderId: id });
-  const [progress, setProgress] = useState<{ id: string; description: string; installedQty: number; max: number } | null>(null);
+  const [progress, setProgress] = useState<{ id: string; description: string; installedQty: number; deliveredQty?: number; max: number } | null>(null);
   const [ra, setRa] = useState<Record<string, number> | null>(null);
   const [proforma, setProforma] = useState(false);
-  const saveProgress = useAction(() => api(`/orders/${id}/items/${progress!.id}/progress`, { method: 'PATCH', body: { installedQty: progress!.installedQty } }), { success: 'Progress updated', invalidate: [['/orders']], onSuccess: () => setProgress(null) });
+  const saveProgress = useAction(() => api(`/orders/${id}/items/${progress!.id}/progress`, { method: 'PATCH', body: { installedQty: progress!.installedQty, ...(progress!.deliveredQty !== undefined ? { deliveredQty: progress!.deliveredQty } : {}) } }), { success: 'Quantities updated', invalidate: [['/orders']], onSuccess: () => setProgress(null) });
   const setStatus = useAction((status: string) => api(`/orders/${id}`, { method: 'PATCH', body: { status } }), { success: 'Updated', invalidate: [['/orders']] });
   const confirmOrder = useAction(() => api(`/orders/${id}/confirm`, { body: {} }), { success: 'Order confirmed — the purchase team has been notified', invalidate: [['/orders']] });
   const delDraft = useAction(() => api(`/orders/${id}`, { method: 'DELETE' }), { success: 'Draft deleted', invalidate: [['/orders']], onSuccess: () => nav('/orders') });
@@ -445,6 +445,7 @@ export function OrderDetail() {
   const stages = o.paymentTerms as Term[];
   /** site brought in from the client's RA bills: bill on certified quantities, carrying on from the last RA */
   const certified = o.billingBasis === 'CERTIFIED';
+  const superAdmin = !!user?.permissions.includes('*');
   const draft = o.status === 'DRAFT';
   const mayEditDraft = draft && (o.createdById === user?.id || can('orders:edit') || !!user?.permissions.includes('*'));
   const fillStage = (stage: string) => {
@@ -513,8 +514,8 @@ export function OrderDetail() {
                 <tr key={l.orderItemId}>
                   <td className="max-w-xs">{l.description}<div className="text-xs text-slate-400">{money(l.rate, o.currency)} / {l.unit}</div></td>
                   <td className="num">{qty(l.qty)}</td>
-                  <td className={cx('num', l.deliveredQty >= l.qty ? 'text-emerald-700' : '')}>{qty(l.deliveredQty)}</td>
-                  <td className="num">{can('orders:edit') ? <button className="text-brand-700 hover:underline" onClick={() => setProgress({ id: l.orderItemId, description: l.description, installedQty: l.installedQty, max: l.qty })}>{qty(l.installedQty)}</button> : qty(l.installedQty)}</td>
+                  <td className={cx('num', l.deliveredQty >= l.qty ? 'text-emerald-700' : '')}>{superAdmin ? <button className="hover:underline" title="Correct delivered / installed (Super Admin)" onClick={() => setProgress({ id: l.orderItemId, description: l.description, installedQty: l.installedQty, deliveredQty: l.deliveredQty, max: certified ? Infinity : l.qty })}>{qty(l.deliveredQty)}</button> : qty(l.deliveredQty)}</td>
+                  <td className="num">{can('orders:edit') ? <button className="text-brand-700 hover:underline" onClick={() => setProgress({ id: l.orderItemId, description: l.description, installedQty: l.installedQty, ...(superAdmin ? { deliveredQty: l.deliveredQty } : {}), max: superAdmin && certified ? Infinity : l.qty })}>{qty(l.installedQty)}</button> : qty(l.installedQty)}</td>
                   {stages.map((st) => {
                     const s = l.stages.find((x) => x.stage === st.stage);
                     if (!s) return <td key={st.stage} className="num text-slate-300">n/a</td>;
@@ -548,9 +549,11 @@ export function OrderDetail() {
         </Card>
       </div>
 
-      <Modal open={!!progress} onClose={() => setProgress(null)} title="Update installed quantity"
+      <Modal open={!!progress} onClose={() => setProgress(null)} title={progress?.deliveredQty !== undefined ? "Correct delivered / installed" : "Update installed quantity"}
         footer={<><Button onClick={() => setProgress(null)}>Cancel</Button><Button variant="primary" loading={saveProgress.isPending} onClick={() => saveProgress.mutate(undefined)}>Save</Button></>}>
-        {progress && <><p className="mb-2 text-sm">{progress.description}</p><Field label={`Installed (max ${progress.max})`}><Input type="number" min={0} max={progress.max} value={progress.installedQty} onChange={(e) => setProgress({ ...progress, installedQty: Number(e.target.value) })} /></Field></>}
+        {progress && <><p className="mb-2 text-sm">{progress.description}</p>
+          {progress.deliveredQty !== undefined && <Field label="Delivered (Super Admin correction)" hint={certified ? 'May be above the order quantity on this RA-certified site' : undefined}><Input type="number" min={0} value={progress.deliveredQty} onChange={(e) => setProgress({ ...progress, deliveredQty: Number(e.target.value) })} /></Field>}
+          <Field label={`Installed${Number.isFinite(progress.max) ? ` (max ${progress.max})` : ''}`}><Input type="number" min={0} max={Number.isFinite(progress.max) ? progress.max : undefined} value={progress.installedQty} onChange={(e) => setProgress({ ...progress, installedQty: Number(e.target.value) })} /></Field></>}
       </Modal>
 
       <Modal open={!!ra} onClose={() => setRa(null)} title="Create running bill" wide

@@ -1508,6 +1508,12 @@ test('RA bill from the client sheet: order from the BOQ, previous quantities as 
   assert.equal(after5.items[1].qty, 6, 'the order quantity stays'); assert.equal(after5.items[1].deliveredQty, 9, 'delivered above the order');
   const b5 = (await ok('accounts', 'GET', `/orders/${done.orderId}/billing`)).lines.find((l: any) => l.orderItemId === after5.items[1].id);
   assert.equal(b5.stages.find((s: any) => s.stage === 'DELIVERY').billedQty, 9, 'billed as certified, beyond the order');
+  // Super Admin corrects delivered / installed on the RA site (may be above the order); others cannot touch delivered
+  const l1 = after5.items[1];
+  assert.equal((await call('accounts', 'PATCH', `/orders/${done.orderId}/items/${l1.id}/progress`, { deliveredQty: 7 })).status, 403);
+  await ok('admin', 'PATCH', `/orders/${done.orderId}/items/${l1.id}/progress`, { deliveredQty: 10 });
+  const c = (await ok('admin', 'GET', `/orders/${done.orderId}`)).items[1];
+  assert.equal(c.deliveredQty, 10, 'above the order on the RA site');
   // an order with issued bills cannot be cancelled
   const cx = await call('admin', 'PATCH', `/orders/${done.orderId}`, { status: 'CANCELLED' });
   assert.equal(cx.status, 400); assert.match(cx.data.error, /issued against this order/);

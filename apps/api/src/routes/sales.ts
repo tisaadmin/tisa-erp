@@ -607,11 +607,22 @@ r.patch('/orders/:id/items/:itemId/item', async (req, res) => {
 
 /** Site progress: record installed quantity per line (drives "Against Installation" billing). */
 r.patch('/orders/:id/items/:itemId/progress', requirePerm('orders:edit'), async (req, res) => {
-  const { installedQty } = z.object({ installedQty: z.coerce.number().min(0) }).parse(req.body);
+  const d = z.object({ installedQty: z.coerce.number().min(0).optional(), deliveredQty: z.coerce.number().min(0).optional() }).parse(req.body);
   const line = await db.query.salesOrderItems.findFirst({ where: and(eq(salesOrderItems.id, req.params.itemId), eq(salesOrderItems.orderId, req.params.id)) });
   if (!line) throw notFound('Order line');
-  if (installedQty > line.qty) throw badRequest(`Installed qty cannot exceed ordered qty (${line.qty})`);
-  const [row] = await db.update(salesOrderItems).set({ installedQty }).where(eq(salesOrderItems.id, line.id)).returning();
+  const sa = isSuperAdminPerms(req.user.permissions);
+  const ord = await db.query.salesOrders.findFirst({ where: eq(salesOrders.id, req.params.id), columns: { billingBasis: true } });
+  // Super Admin: correct delivered / installed (e.g. figures brought in from the client's RA sheets); on a certified (RA) site they may be above the order
+  const aboveOk = sa && ord?.billingBasis === 'CERTIFIED';
+  if (d.deliveredQty !== undefined && !sa) throw forbidden('Only the Super Admin can correct the delivered quantity — it comes from delivery challans');
+  if (d.installedQty !== undefined && d.installedQty > line.qty && !aboveOk) throw badRequest(`Installed qty cannot exceed ordered qty (${line.qty})`);
+  if (d.deliveredQty !== undefined && d.deliveredQty > line.qty && !aboveOk) throw badRequest(`Delivered qty cannot exceed ordered qty (${line.qty})`);
+  const set: Record<string, number> = {};
+  if (d.installedQty !== undefined) set.installedQty = d.installedQty;
+  if (d.deliveredQty !== undefined) set.deliveredQty = d.deliveredQty;
+  if (!Object.keys(set).length) throw badRequest('Nothing to change');
+  const [row] = await db.update(salesOrderItems).set(set).where(eq(salesOrderItems.id, line.id)).returning();
+  if (d.deliveredQty !== undefined) audit(req, 'correct_delivered', 'order', req.params.id, { line: line.id, from: line.deliveredQty, to: d.deliveredQty });
   await db.update(salesOrders).set({ status: 'IN_PROGRESS' }).where(and(eq(salesOrders.id, req.params.id), eq(salesOrders.status, 'OPEN')));
   res.json(row);
 });
