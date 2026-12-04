@@ -56,7 +56,7 @@ async function suggestions(doc: ParsedRaBill, clientId?: string | null) {
   const cid = clientId ?? (clientList.length === 1 || byGstin.length === 1 ? clientList[0].id : null);
   const orders = cid ? await db.query.salesOrders.findMany({
     where: and(eq(salesOrders.clientId, cid), inArray(salesOrders.status, ['OPEN', 'IN_PROGRESS', 'COMPLETED'])),
-    with: { site: { columns: { id: true, name: true } }, items: { columns: { sourceKey: true, itemId: true } } },
+    with: { site: { columns: { id: true, name: true } }, items: { columns: { sourceKey: true, itemId: true, billingOnly: true } } },
     columns: { id: true, number: true, date: true, total: true, taxable: true, notes: true, sourceData: true, raBillOffset: true },
   }) : [];
   const keys = new Set(doc.lines.map((l) => l.key));
@@ -64,7 +64,8 @@ async function suggestions(doc: ParsedRaBill, clientId?: string | null) {
     const ok = o.items.filter((i) => i.sourceKey && keys.has(i.sourceKey)).length;
     // inventory item already linked to each sheet line on this order (by Sr. No.)
     const linked = Object.fromEntries(o.items.filter((i) => i.sourceKey && i.itemId && keys.has(i.sourceKey)).map((i) => [i.sourceKey!, i.itemId!]));
-    return { id: o.id, number: o.number, date: o.date, taxable: o.taxable, site: o.site, title: o.sourceData?.title ?? null, matchedLines: ok, lines: o.items.length, linked };
+    const billingOnly = o.items.filter((i) => i.sourceKey && i.billingOnly && !i.itemId && keys.has(i.sourceKey)).map((i) => i.sourceKey!);
+    return { id: o.id, number: o.number, date: o.date, taxable: o.taxable, site: o.site, title: o.sourceData?.title ?? null, matchedLines: ok, lines: o.items.length, linked, billingOnly };
   }).sort((a, b) => b.matchedLines - a.matchedLines);
   const siteList = cid ? await db.select({ id: sites.id, name: sites.name, code: sites.code, address: sites.address }).from(sites).where(and(eq(sites.clientId, cid), eq(sites.active, true))) : [];
   const p = norm(doc.project);
@@ -116,6 +117,8 @@ const commitSchema = z.object({
   lines: z.array(z.object({
     /** the inventory item this line is (mandatory: an existing item, or a new one to add) */
     itemId: z.string().nullish(),
+    /** no inventory item: billed as per the RA sheet only (description, qty, rate) — e.g. work never supplied from stores */
+    billOnly: z.boolean().optional(),
     newItem: z.object({ type: z.enum(['PRODUCT', 'ACCESSORY', 'SERVICE']), categoryId: z.string().min(1, 'Choose the system for the new item'), name: z.string().trim().min(2), brand: z.string().nullish() }).nullish(),
     key: z.string(), include: z.boolean(), description: z.string().trim().min(1), unit: z.string().trim().nullish().transform((u) => u || 'Nos'), qty: z.coerce.number().min(0), rate: z.coerce.number().min(0),
     stages: z.array(z.object({ stage: stageEnum, percent: z.coerce.number().min(0).max(100), prevQty: z.coerce.number().min(0), prevAmt: z.coerce.number().nullish(), currQty: z.coerce.number().min(0) })).min(1),
@@ -139,7 +142,7 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
     const top = Math.max(...l.stages.map((s) => r3(s.prevQty + s.currQty)));
     if (top > l.qty + 1e-9) { beyond.push({ key: l.key, boq: l.qty, certified: top }); l.qty = top; }
   }
-  const noItem = lines.filter((l) => !l.itemId && !l.newItem);
+  const noItem = lines.filter((l) => !l.itemId && !l.newItem && !l.billOnly);
   if (noItem.length && !d.itemsLater) throw badRequest(`Pick the inventory item for every line (or add it as a new item): ${noItem.slice(0, 8).map((l) => l.key).join(', ')}${noItem.length > 8 ? '…' : ''}`);
   if (lines.some((l) => !l.itemId && l.newItem) && !can(req.user, 'items:create')) throw badRequest('New inventory items can only be added by Stores — pick existing items, or ask Stores to add them first');
   if (!d.orderId && !can(req.user, 'orders:create')) throw badRequest('Making the order from the sheet needs the right to create orders — pick the existing order of this project, or ask the order desk');
@@ -191,7 +194,7 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
       }).returning({ id: itemsT.id });
       byKeyItem.set(`${itemKey(l.newItem!.name)}|${unitKey(l.unit)}`, it.id);
     }
-    const itemOf = (l: (typeof lines)[number]): string | null => l.itemId ?? (l.newItem ? byKeyItem.get(`${itemKey(l.newItem.name)}|${unitKey(l.unit)}`)! : null);
+    const itemOf = (l: (typeof lines)[number]): string | null => l.billOnly && !l.itemId ? null : l.itemId ?? (l.newItem ? byKeyItem.get(`${itemKey(l.newItem.name)}|${unitKey(l.unit)}`)! : null);
     const masterById = new Map(master.map((m) => [m.id, m]));
     const missingItem = lines.filter((l) => l.itemId && !masterById.has(l.itemId));
     if (missingItem.length) throw badRequest(`Inventory item not found for ${missingItem.map((l) => l.key).join(', ')}`);
@@ -227,7 +230,7 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
         })),
       }, userId);
       const its = await tx.query.salesOrderItems.findMany({ where: eq(salesOrderItems.orderId, o.id), orderBy: [salesOrderItems.sortOrder] });
-      for (const [i, it] of its.entries()) await tx.update(salesOrderItems).set({ sourceKey: lines[i].key }).where(eq(salesOrderItems.id, it.id));
+      for (const [i, it] of its.entries()) await tx.update(salesOrderItems).set({ sourceKey: lines[i].key, billingOnly: !!lines[i].billOnly && !itemOf(lines[i]) }).where(eq(salesOrderItems.id, it.id));
       await tx.update(salesOrders).set({ sourceData: { system: 'RA sheet', soNumber: '', title: doc.project ?? null, importedAt: new Date().toISOString() }, status: 'IN_PROGRESS', isProject: true }).where(eq(salesOrders.id, o.id));
       orderId = o.id; orderNumber = o.number; created = true;
     }
@@ -269,7 +272,12 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
       if (!it.sourceKey) await tx.update(salesOrderItems).set({ sourceKey: l.key }).where(eq(salesOrderItems.id, it.id));
       // link the order line to its inventory item (lines made before items were mandatory have none)
       const want = itemOf(l);
-      if (!want) continue; // linked later on the order
+      if (!want) {
+        // billed as per the sheet only: no inventory item needed, now or on later RA bills
+        if (l.billOnly && !it.itemId) await tx.update(salesOrderItems).set({ billingOnly: true }).where(eq(salesOrderItems.id, it.id));
+        continue; // otherwise linked later on the order
+      }
+      if (it.billingOnly) await tx.update(salesOrderItems).set({ billingOnly: false }).where(eq(salesOrderItems.id, it.id));
       if (it.itemId && it.itemId !== want) throw badRequest(`${l.key}: ${orderNumber} has this line as a different inventory item — pick that item for this line`);
       if (!it.itemId) await tx.update(salesOrderItems).set({ itemId: want, hsnSac: it.hsnSac ?? masterById.get(want)?.hsnSac ?? null }).where(eq(salesOrderItems.id, it.id));
     }
@@ -310,7 +318,7 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
       invoice = { id: inv.id, total: inv.total };
     }
     const summary = {
-      orderId, orderNumber, orderCreated: created, qtyRaised: raised, beyondBoq: beyond, itemsToLink: lines.filter((l) => !itemOf(l)).length, invoiceId: invoice?.id ?? null, billTotal: invoice?.total ?? 0, billLines: billLines.length,
+      orderId, orderNumber, orderCreated: created, qtyRaised: raised, beyondBoq: beyond, itemsToLink: lines.filter((l) => !itemOf(l) && !l.billOnly).length, invoiceId: invoice?.id ?? null, billTotal: invoice?.total ?? 0, billLines: billLines.length,
       itemsCreated: distinct.length, openings: openingRows.length, openingTaxable: r2(openingRows.reduce((a, o) => a + Number(o.taxable), 0)), lines: lines.length,
     };
     await tx.update(importJobs).set({ status: 'DONE', summary }).where(eq(importJobs.id, job.id));

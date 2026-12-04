@@ -14,10 +14,10 @@ import { useCategories, useClients, useItems } from '../lib/hooks';
 
 type Stage = { stage: string; label: string; percent: number; rate: number | null; prevQty: number; currQty: number; cumQty: number; prevAmt: number | null; currAmt: number | null };
 type Line = { key: string; section: string | null; group: string | null; description: string; unit: string | null; qty: number; rate: number; remark: string | null; stages: Stage[]; include?: boolean; qtyFromSheet?: boolean;
-  /** inventory item for this line — mandatory */ itemId?: string | null; newItem?: { type: 'PRODUCT' | 'ACCESSORY' | 'SERVICE'; categoryId: string | null; name: string } | null };
+  /** inventory item for this line — or billOnly */ itemId?: string | null; /** no inventory item: billed as per the RA sheet only */ billOnly?: boolean; newItem?: { type: 'PRODUCT' | 'ACCESSORY' | 'SERVICE'; categoryId: string | null; name: string } | null };
 type ItemSug = { key: string; suggestions: { id: string; name: string; sku: string; brand: string | null; unit: string; score: number }[]; type: 'PRODUCT' | 'SERVICE'; categoryId: string | null };
 type Doc = { clientName: string | null; clientGstin: string | null; project: string | null; raNo: string | null; billMonth: string | null; gstRate: number | null; lines: Line[]; skipped: string[]; warnings: string[]; totals: { prev: number; curr: number; cum: number }; qtyColumn?: string | null };
-type OrderSug = { id: string; number: string; date: string; taxable: number; site: { id: string; name: string } | null; title: string | null; matchedLines: number; lines: number; linked: Record<string, string> };
+type OrderSug = { id: string; number: string; date: string; taxable: number; site: { id: string; name: string } | null; title: string | null; matchedLines: number; lines: number; linked: Record<string, string>; billingOnly?: string[] };
 type Sug = { clients: { id: string; name: string; code: string; gstin: string | null; reason: string }[]; clientId: string | null; orders: OrderSug[]; orderId: string | null; sites: { id: string; name: string; code: string; address: string | null }[]; siteId: string | null };
 type Parsed = Sug & { id: string; fileName: string; doc: Doc; items: ItemSug[] };
 const STAGES = ['ADVANCE', 'DELIVERY', 'INSTALLATION', 'TESTING', 'COMMISSIONING', 'HANDOVER'];
@@ -60,7 +60,8 @@ export function RaImportPage() {
       // a strong match is pre-selected; anything else must be picked
       const sugOf = new Map(r.items.map((x) => [x.key, x]));
       const linked = r.orders.find((o) => o.id === r.orderId)?.linked ?? {};
-      setP(r); setLines(r.doc.lines.map((l) => { const g = sugOf.get(l.key); const best = g?.suggestions[0]; return { ...l, include: true, itemId: linked[l.key] ?? (best && best.score >= 0.9 ? best.id : null), newItem: null }; }));
+      const bo = new Set(r.orders.find((o) => o.id === r.orderId)?.billingOnly ?? []);
+      setP(r); setLines(r.doc.lines.map((l) => { const g = sugOf.get(l.key); const best = g?.suggestions[0]; return { ...l, include: true, itemId: linked[l.key] ?? (bo.has(l.key) ? null : best && best.score >= 0.9 ? best.id : null), billOnly: !linked[l.key] && bo.has(l.key), newItem: null }; }));
       setSug(r); setClientId(r.clientId); setClientMode(r.clientId || r.clients.length ? 'existing' : 'new');
       setNewClient({ name: r.doc.clientName ?? '', gstin: r.doc.clientGstin ?? '' });
       setOrderId(r.orderId); setSiteId(r.siteId); setSiteName(r.doc.project ?? '');
@@ -82,7 +83,8 @@ export function RaImportPage() {
   const pickOrder = (id: string | null) => {
     setOrderId(id);
     const lk = sug?.orders.find((o) => o.id === id)?.linked ?? {};
-    setLines((ls) => ls.map((l) => (lk[l.key] ? { ...l, itemId: lk[l.key], newItem: null } : l)));
+    const bo = new Set(sug?.orders.find((o) => o.id === id)?.billingOnly ?? []);
+    setLines((ls) => ls.map((l) => (lk[l.key] ? { ...l, itemId: lk[l.key], newItem: null, billOnly: false } : bo.has(l.key) ? { ...l, itemId: null, newItem: null, billOnly: true } : l)));
   };
   // an existing order brings its own site
   const effSiteMode = order ? 'order' : siteMode;
@@ -94,7 +96,7 @@ export function RaImportPage() {
   const stageAmt = (l: Line, s: Stage, q: number) => r2((l.rate * s.percent * q) / 100);
   const prevTotal = r2(inc.reduce((a, l) => a + l.stages.reduce((b, s) => b + (s.prevAmt ?? stageAmt(l, s, s.prevQty)), 0), 0));
   const currTotal = r2(inc.reduce((a, l) => a + l.stages.reduce((b, s) => b + stageAmt(l, s, s.currQty), 0), 0));
-  const noItem = lines.filter((l) => l.include && !l.itemId && !(l.newItem && l.newItem.categoryId && l.newItem.name.trim().length >= 2));
+  const noItem = lines.filter((l) => l.include && !l.itemId && !l.billOnly && !(l.newItem && l.newItem.categoryId && l.newItem.name.trim().length >= 2));
   const problems = [
     noItem.length > 0 && !itemsLater && `Pick the inventory item for ${noItem.length} line${noItem.length > 1 ? 's' : ''} (${noItem.slice(0, 5).map((l) => l.key).join(', ')}${noItem.length > 5 ? '…' : ''})`,
     clientMode === 'existing' && !clientId && 'Choose the client (or add it as a new client)',
@@ -117,7 +119,7 @@ export function RaImportPage() {
           clientId: clientMode === 'existing' ? clientId : null, newClient: clientMode === 'new' ? newClient : null,
           site: order ? (order.site ? { mode: 'existing', siteId: order.site.id } : { mode: 'none' }) : siteMode === 'existing' ? { mode: 'existing', siteId } : siteMode === 'new' ? { mode: 'new', name: siteName } : { mode: 'none' },
           orderId, raNo: hdr.raNo || null, billDate: hdr.billDate || undefined, gstRate: hdr.gstRate, createBill: hdr.createBill, itemsLater: itemsLater && noItem.length > 0,
-          lines: lines.map((l) => ({ key: l.key, include: !!l.include, itemId: l.itemId ?? null, newItem: !l.itemId && l.newItem ? { type: l.newItem.type, categoryId: l.newItem.categoryId, name: l.newItem.name } : null, description: l.description, unit: l.unit || 'Nos', qty: l.qty, rate: l.rate, stages: l.stages.map((s) => ({ stage: s.stage, percent: Number(s.percent), prevQty: s.prevQty, prevAmt: s.prevAmt, currQty: s.currQty })) })),
+          lines: lines.map((l) => ({ key: l.key, include: !!l.include, itemId: l.itemId ?? null, billOnly: !l.itemId && !!l.billOnly, newItem: !l.itemId && l.newItem ? { type: l.newItem.type, categoryId: l.newItem.categoryId, name: l.newItem.name } : null, description: l.description, unit: l.unit || 'Nos', qty: l.qty, rate: l.rate, stages: l.stages.map((s) => ({ stage: s.stage, percent: Number(s.percent), prevQty: s.prevQty, prevAmt: s.prevAmt, currQty: s.currQty })) })),
         },
       });
       toast.success(`${r.orderCreated ? `Order ${r.orderNumber} made from the sheet` : `Order ${r.orderNumber}`}${r.qtyRaised ? ` · ${r.qtyRaised} line quantit${r.qtyRaised > 1 ? 'ies' : 'y'} raised` : ''} · ${inr(r.openingTaxable)} recorded as billed earlier${r.invoiceId ? ` · draft RA bill ${inr(r.billTotal)}` : ''}`);
@@ -127,7 +129,7 @@ export function RaImportPage() {
   };
 
   // lines still needing an inventory item are always shown
-  const shown = showAll ? lines : lines.filter((l) => l.stages.some((s) => s.prevQty || s.currQty) || !l.include || (!l.itemId && !l.newItem));
+  const shown = showAll ? lines : lines.filter((l) => l.stages.some((s) => s.prevQty || s.currQty) || !l.include || (!l.itemId && !l.newItem && !l.billOnly));
   let lastSection: string | null = null;
   return (
     <div className="space-y-4">
@@ -256,6 +258,7 @@ export function RaImportPage() {
           </Card>
 
           <div className="flex flex-wrap items-center justify-end gap-3">
+            {noItem.length > 0 && <Button size="sm" onClick={() => setLines((ls) => ls.map((l) => (l.include && !l.itemId && !(l.newItem && l.newItem.categoryId && l.newItem.name.trim().length >= 2) ? { ...l, newItem: null, billOnly: true } : l)))}>Mark the {noItem.length} unmapped line{noItem.length > 1 ? 's' : ''} as billing only</Button>}
             {noItem.length > 0 && <label className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm text-amber-900">
               <input type="checkbox" checked={itemsLater} onChange={(e) => setItemsLater(e.target.checked)} />
               Save now and link the {noItem.length} remaining inventory item{noItem.length > 1 ? 's' : ''} later on the order <span className="text-xs text-amber-700">(the RA bill stays a draft until they are linked)</span></label>}
@@ -282,6 +285,8 @@ function ItemPick({ l, locked, lockedName, sug, itemOpts, catOpts, canCreate, on
   if (locked) return <div className="pt-2 text-sm"><CheckCircle2 className="mr-1 inline size-4 text-emerald-600" />{lockedName ?? 'Linked on the order'}<div className="text-xs text-slate-400">as on the order</div></div>;
   const adding = !l.itemId && !!l.newItem;
   const title = l.description.split('\n')[0].slice(0, 120);
+  if (l.billOnly && !l.itemId) return <div className="space-y-1 pt-1 text-sm"><span className="rounded bg-sky-50 px-2 py-0.5 text-sky-800">Billing only — as per the RA sheet</span>
+    <div><button type="button" className="text-xs text-slate-500 underline" onClick={() => onChange({ billOnly: false })}>Link an inventory item instead</button></div></div>;
   return (
     <div className="space-y-1">
       {!adding && <>
@@ -291,6 +296,7 @@ function ItemPick({ l, locked, lockedName, sug, itemOpts, catOpts, canCreate, on
             {s.name} <span className="text-slate-400">· {Math.round(s.score * 100)}%</span></button>))}</div>}
         {canCreate && !l.itemId && <button type="button" className="text-xs text-brand-700 underline" onClick={() => onChange({ itemId: null, newItem: { type: sug?.type ?? 'PRODUCT', categoryId: sug?.categoryId ?? null, name: title } })}>Not in inventory — add as new item</button>}
         {!canCreate && !l.itemId && <p className="text-[11px] text-slate-400">Not in inventory? Ask Stores to add it.</p>}
+        {!l.itemId && <button type="button" className="block text-xs text-slate-500 underline" onClick={() => onChange({ itemId: null, newItem: null, billOnly: true })}>Not needed in inventory — bill as per the RA sheet only</button>}
       </>}
       {adding && <div className="space-y-1 rounded-md border border-amber-200 bg-amber-50/60 p-2">
         <Input value={l.newItem!.name} onChange={(e) => onChange({ newItem: { ...l.newItem!, name: e.target.value } })} placeholder="Item name for inventory" />

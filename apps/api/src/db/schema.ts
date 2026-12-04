@@ -472,6 +472,8 @@ export const salesOrderItems = pgTable('sales_order_items', {
   installedQty: qty().notNull().default(0),
   /** line no. in the source document (BOQ / RA bill Sr. No.) — matches the line when the next RA bill is imported */
   sourceKey: text(),
+  /** billed as per the client's RA sheet only (description, qty, rate) — no inventory item, never delivered from stores */
+  billingOnly: boolean().notNull().default(false),
 });
 
 /**

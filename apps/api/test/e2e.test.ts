@@ -2557,3 +2557,35 @@ test('inventory items from Excel: make + model required, rates optional; existin
   const made = (await ok('admin', 'GET', '/items?search=XT-100')).data[0];
   assert.equal(made.brand, 'Xtest'); assert.equal(made.purchasePrice, 1200); assert.equal(made.salePrice, 1800);
 });
+
+test('RA sheet lines not needed in inventory: "billing only" — the RA bill is issued, later RA bills need no mapping', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const make = (curr: number) => {
+    const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('RA Bill No. 005');
+    ws.getCell('B2').value = 'COMAPNY NAME: BILLONLY BUILDERS PRIVATE LIMITED\nPROJECT: BILLING ONLY TOWER, WORLI\nBILL NO.: RA BILL NO.005\nBILL MONTH: 27.08.2026';
+    ws.getRow(8).values = [null, 'Sr. No.', 'Description', 'Unit', 'TOTAL', 'SITC RATE', 'AMOUNT', null, 'Previous', null, 'Current', null, 'Cumulative'];
+    ws.getRow(9).values = [null, null, null, null, 'Quantity', null, null, 'REMARKS', 'Quantity', 'Total Amount', 'Quantity', 'Total Amount', 'Quantity', 'Total Amount'];
+    let r = 11; ws.getRow(r++).values = [null, 1, 'WORKS'];
+    for (const [k, d, q, rate] of [[1.1, 'SITC of Indoor Fixed Dome Camera', 10, 16200], [1.2, 'Core cutting and making good of walls', 20, 500]] as const) {
+      ws.getRow(r++).values = [null, k, d, 'Nos', q, rate, q * rate];
+      ws.getRow(r++).values = [null, null, '100% Amount Agst Material Supply', null, null, rate, null, null, 2, 2 * rate, curr, curr * rate, 2 + curr, (2 + curr) * rate];
+      r++;
+    }
+    ws.getRow(r++).values = [null, null, 'TOTAL']; ws.getRow(r++).values = [null, null, 'GST NO : 27AABCB1234C1Z5'];
+    return wb.xlsx.writeBuffer().then((b) => { const fd = new FormData(); fd.append('file', new Blob([new Uint8Array(b as ArrayBuffer)]), 'RA 005.xlsx'); return fd; });
+  };
+  const p = await ok('admin', 'POST', '/ra-imports/parse', undefined, await make(3));
+  const lines = (doc: any) => doc.lines.map((l: any, i: number) => ({ ...l, include: true, ...(i === 0 ? { itemId: ctx.cam.id } : { billOnly: true }) }));
+  const done = await ok('admin', 'POST', `/ra-imports/${p.id}/commit`, { newClient: { name: p.doc.clientName, gstin: p.doc.clientGstin }, site: { mode: 'new', name: p.doc.project }, orderId: null, raNo: p.doc.raNo, gstRate: p.doc.gstRate, lines: lines(p.doc) });
+  assert.equal(done.itemsToLink, 0);
+  const o = await ok('admin', 'GET', `/orders/${done.orderId}`);
+  const bo = o.items.find((i: any) => i.sourceKey === '1.2');
+  assert.equal(bo.billingOnly, true); assert.equal(bo.itemId, null);
+  const iss = await ok('admin', 'POST', `/invoices/${done.invoiceId}/issue`, {});
+  assert.equal(iss.status, 'ISSUED', 'issued without an inventory item on the billing-only line');
+  // nothing goes out from stores against it
+  assert.equal((await call('admin', 'POST', '/challans', { orderId: o.id, clientId: o.clientId, siteId: o.siteId, lines: [{ orderItemId: bo.id, description: bo.description, unit: 'Nos', qty: 1 }] })).status, 400);
+  // next RA: the line comes up as billing only already — no mapping
+  const p2 = await ok('admin', 'POST', '/ra-imports/parse', undefined, await make(4));
+  assert.deepEqual(p2.orders.find((x: any) => x.id === o.id).billingOnly, ['1.2']);
+});

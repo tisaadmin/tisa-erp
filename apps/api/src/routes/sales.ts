@@ -582,16 +582,25 @@ r.post('/orders/:id/absorb', requirePerm('orders:edit'), async (req, res) => {
  */
 r.patch('/orders/:id/items/:itemId/item', async (req, res) => {
   if (!can(req.user, 'orders:edit') && !can(req.user, 'invoices:create')) throw forbidden('You may not change this order');
-  const { itemId } = z.object({ itemId: z.string().min(1) }).parse(req.body);
+  const { itemId, billingOnly } = z.object({ itemId: z.string().min(1).optional(), billingOnly: z.boolean().optional() }).parse(req.body);
   const line = await db.query.salesOrderItems.findFirst({ where: and(eq(salesOrderItems.id, req.params.itemId), eq(salesOrderItems.orderId, req.params.id)) });
   if (!line) throw notFound('Order line');
+  // "billed as per the RA sheet only": no inventory item for this line (and nothing can be sent against it)
+  if (!itemId) {
+    if (billingOnly !== true) throw badRequest('Pick the inventory item, or mark the line as billing only');
+    const sent = await db.$count(deliveryChallanItems, eq(deliveryChallanItems.orderItemId, line.id));
+    if (sent) throw badRequest('Material has already gone out against this line — it needs its inventory item');
+    const [row] = await db.update(salesOrderItems).set({ itemId: null, billingOnly: true }).where(eq(salesOrderItems.id, line.id)).returning();
+    audit(req, 'billing_only', 'order', req.params.id, { line: line.id, from: line.itemId });
+    return res.json(row);
+  }
   const item = await db.query.items.findFirst({ where: eq(items.id, itemId), columns: { id: true, name: true, hsnSac: true } });
   if (!item) throw notFound('Inventory item');
   if (line.itemId && line.itemId !== itemId) {
     const sent = await db.$count(deliveryChallanItems, eq(deliveryChallanItems.orderItemId, line.id));
     if (sent) throw badRequest('Material has already gone out against this line on a delivery challan — its inventory item cannot be changed');
   }
-  const [row] = await db.update(salesOrderItems).set({ itemId, hsnSac: line.hsnSac ?? item.hsnSac ?? null }).where(eq(salesOrderItems.id, line.id)).returning();
+  const [row] = await db.update(salesOrderItems).set({ itemId, billingOnly: false, hsnSac: line.hsnSac ?? item.hsnSac ?? null }).where(eq(salesOrderItems.id, line.id)).returning();
   audit(req, 'link_item', 'order', req.params.id, { line: line.id, from: line.itemId, to: itemId });
   res.json(row);
 });
@@ -690,6 +699,7 @@ r.post('/challans', requirePerm('challans:create'), async (req, res) => {
         if (match) l.orderItemId = match.id;
       }
       const ol = l.orderItemId ? byId.get(l.orderItemId) : undefined;
+      if (ol?.billingOnly) throw badRequest(`${ol.description.slice(0, 60)}: billed as per the RA sheet only — nothing is sent against it from stores`);
       if (l.orderItemId && !ol) throw badRequest(`Line ${i + 1}: not part of the order`);
       // more than the order still has to send: allowed only with Management approval
       const excessQty = ol ? Math.max(0, r3(l.qty - Math.max(0, r3(ol.qty - ol.deliveredQty)))) : 0;

@@ -235,7 +235,7 @@ r.post('/invoices/:id/issue', requirePerm('invoices:create'), async (req, res) =
       if ((ord?.sourceData as { system?: string } | null)?.system === 'RA sheet') {
         const billed = await tx.query.invoiceItems.findMany({ where: eq(invoiceItems.invoiceId, inv.id), columns: { orderItemId: true } });
         const ids = [...new Set(billed.map((b) => b.orderItemId).filter((x): x is string => !!x))];
-        const open = ids.length ? await tx.query.salesOrderItems.findMany({ where: and(inArray(salesOrderItems.id, ids), isNull(salesOrderItems.itemId)), columns: { sourceKey: true, description: true } }) : [];
+        const open = ids.length ? await tx.query.salesOrderItems.findMany({ where: and(inArray(salesOrderItems.id, ids), isNull(salesOrderItems.itemId), eq(salesOrderItems.billingOnly, false)), columns: { sourceKey: true, description: true } }) : [];
         if (open.length) throw badRequest(`Link the inventory item on ${ord!.number} for ${open.length} line${open.length > 1 ? 's' : ''} of this bill first: ${open.slice(0, 8).map((o) => o.sourceKey ?? o.description.slice(0, 30)).join(', ')}${open.length > 8 ? '…' : ''}`);
       }
       raBillNo = (ord?.raBillOffset ?? 0) + (await tx.$count(invoices, and(eq(invoices.orderId, inv.orderId), eq(invoices.type, 'RUNNING_BILL'), inArray(invoices.status, ['ISSUED', 'PARTIALLY_PAID', 'PAID'])))) + 1;

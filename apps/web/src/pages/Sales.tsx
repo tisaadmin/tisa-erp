@@ -756,7 +756,7 @@ export function NewChallan() {
     if (o && (proj.data || proj.isError)) {
       setH((x) => ({ ...x, clientId: o.clientId, siteId: o.siteId }));
       setLines([
-        ...o.items.filter((l: any) => Number(l.qty) > 0).map((l: any) => { const pend = Math.max(0, Math.round((l.qty - l.deliveredQty) * 1000) / 1000); return { orderItemId: l.id, itemId: l.itemId, description: l.description, hsnSac: l.hsnSac, unit: l.unit, pending: pend, qty: 0, serialNos: '' }; }),
+        ...o.items.filter((l: any) => Number(l.qty) > 0 && !l.billingOnly).map((l: any) => { const pend = Math.max(0, Math.round((l.qty - l.deliveredQty) * 1000) / 1000); return { orderItemId: l.id, itemId: l.itemId, description: l.description, hsnSac: l.hsnSac, unit: l.unit, pending: pend, qty: 0, serialNos: '' }; }),
         ...(proj.data?.accessories ?? []).filter((a) => a.pending > 0).map((a) => ({ itemId: a.itemId, description: a.description, unit: a.unit, pending: a.pending, qty: 0, serialNos: '', accessory: true })),
       ]);
     }
