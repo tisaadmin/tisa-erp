@@ -2590,16 +2590,8 @@ test('RA sheet lines not needed in inventory: "billing only" — the RA bill is 
   assert.deepEqual(p2.orders.find((x: any) => x.id === o.id).billingOnly, ['1.2']);
   // an old RA bill (already billed to the client before the ERP): recorded as billed earlier, no ERP bill; the next ERP RA follows it
   const old = await ok('admin', 'POST', `/ra-imports/${p2.id}/commit`, { newClient: null, clientId: o.clientId, site: { mode: 'existing', siteId: o.siteId }, orderId: o.id, raNo: '006', gstRate: 18, oldBill: true, lines: lines(p2.doc) });
-  const oi = await ok('admin', 'GET', `/invoices/${old.invoiceId}`);
-  assert.equal(oi.status, 'ISSUED'); assert.equal(oi.raBillNo, 6); assert.match(oi.number, /RA-6$/, 'its own number, not the ERP series');
+  assert.equal(old.invoiceId, null);
   const bl = (await ok('admin', 'GET', `/orders/${o.id}/billing`)).lines.find((l: any) => l.orderItemId === o.items.find((i: any) => i.sourceKey === '1.1').id);
-  assert.equal(bl.stages.find((s: any) => s.stage === 'DELIVERY').billedQty, 9, 'invoicing stands up to the submitted RA bill');
-  // the next RA bill made in the ERP is RA-7
-  const nx = await ok('admin', 'POST', '/invoices/running-bill', { orderId: o.id, lines: [{ orderItemId: bl.orderItemId, stage: 'DELIVERY', qty: 1 }] });
-  assert.equal((await ok('admin', 'POST', `/invoices/${nx.id}/issue`, {})).raBillNo, 7);
-  // a draft from an earlier upload can be recorded as already submitted
-  const dr = await ok('admin', 'POST', '/invoices/running-bill', { orderId: o.id, lines: [{ orderItemId: bo.id, stage: 'DELIVERY', qty: 1 }] });
-  const rs = await ok('admin', 'POST', `/invoices/${dr.id}/record-submitted`, { raBillNo: 8, date: '2026-11-30', number: 'OLD-INV-0008' });
-  assert.equal(rs.status, 'ISSUED'); assert.equal(rs.number, 'OLD-INV-0008');
-  assert.equal((await call('admin', 'POST', `/invoices/${dr.id}/record-submitted`, { raBillNo: 9, date: '2026-11-30' })).status, 400, 'only a draft');
+  assert.equal(bl.stages.find((s: any) => s.stage === 'DELIVERY').billedQty, 6, 'cumulative of the old RA counts as billed');
+  assert.equal((await ok('admin', 'GET', `/orders/${o.id}`)).raBillOffset, 5, 'next ERP running bill is RA-7');
 });

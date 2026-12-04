@@ -139,7 +139,6 @@ export function InvoiceDetail() {
           <Button icon={<FileDown className="size-4" />} onClick={() => openPdf(`/invoices/${inv.id}/pdf`)}>PDF</Button>
           {inv.status !== 'DRAFT' && <Button icon={<Mail className="size-4" />} onClick={() => setMail({ to: inv.client.email ?? '', message: '' })}>Email</Button>}
           {inv.status === 'DRAFT' && inv.type === 'RUNNING_BILL' && inv.orderId && can('invoices:create') && <EditRaQuantities inv={inv} />}
-          {inv.status === 'DRAFT' && inv.type === 'RUNNING_BILL' && inv.orderId && can('invoices:create') && <RecordSubmitted inv={inv} />}
           {inv.status === 'DRAFT' && can('invoices:edit') && <Button variant="danger" loading={del.isPending} onClick={() => confirm('Delete this draft?') && del.mutate(undefined)}>Delete draft</Button>}
           {inv.status === 'DRAFT' && can('invoices:create') && <Button variant="primary" loading={issue.isPending} onClick={() => issue.mutate(undefined)}>Issue invoice</Button>}
           {['ISSUED', 'PARTIALLY_PAID'].includes(inv.status) && can('payments:create') && <Button variant="success" onClick={() => setPay({ amount: balance, tdsAmount: 0, mode: 'NEFT', reference: '', date: toInputDate(new Date()) })}>Record payment</Button>}
@@ -284,28 +283,6 @@ function EditRaQuantities({ inv }: { inv: any }) {
         </table></div>
         {over.length > 0 && <p className="mt-2 text-sm text-red-600">{over.length} line(s) are more than the order has left to bill.</p>}
       </>}
-    </Modal>
-  </>;
-}
-
-/** A draft RA bill that was already made and submitted to the client outside the ERP: record it as issued under its own RA no., date and invoice no. */
-function RecordSubmitted({ inv }: { inv: any }) {
-  const [f, setF] = useState<{ raBillNo: string; date: string; number: string } | null>(null);
-  const guess = /RA Bill No\.?\s*0*(\d+)/i.exec(inv.notes ?? '')?.[1] ?? '';
-  const save = useAction(() => api(`/invoices/${inv.id}/record-submitted`, { body: { raBillNo: Number(f!.raBillNo), date: f!.date, number: f!.number || null } }),
-    { success: 'Recorded as a submitted RA bill', invalidate: [['/invoices'], ['/orders'], ['/receivables']], onSuccess: () => setF(null) });
-  return <>
-    <Button onClick={() => setF({ raBillNo: guess, date: toInputDate(new Date(inv.date)), number: '' })}>Already submitted?</Button>
-    <Modal open={!!f} onClose={() => setF(null)} title="Record as an RA bill already made and submitted"
-      footer={<><Button onClick={() => setF(null)}>Cancel</Button><Button variant="primary" disabled={!f?.raBillNo || !f?.date} loading={save.isPending} onClick={() => save.mutate(undefined)}>Record as submitted</Button></>}>
-      {f && <div className="space-y-3">
-        <p className="text-sm text-slate-600">Use this when this RA bill was already given to the client outside the ERP. It becomes an issued bill with its own RA no., date and invoice no. (no new ERP invoice number is used); invoicing then stands up to this bill, and the next RA bill is made in the ERP.</p>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="RA bill no."><Input type="number" min={1} value={f.raBillNo} onChange={(e) => setF({ ...f, raBillNo: e.target.value })} /></Field>
-          <Field label="RA bill date"><Input type="date" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} /></Field>
-          <Field label="Invoice no. (as submitted)" hint="Blank: order no./RA-n"><Input value={f.number} onChange={(e) => setF({ ...f, number: e.target.value })} /></Field>
-        </div>
-      </div>}
     </Modal>
   </>;
 }
