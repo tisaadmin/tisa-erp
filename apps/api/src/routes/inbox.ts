@@ -12,6 +12,7 @@ import { leaveBalances } from '../services/payroll';
 import {
   accessorySheets, deliveryChallans, expenseClaims, goodsReceipts, leaveRequests, orderQtyRequests, purchaseOrders, quotations, requisitions,
   salesOrderItems, salesOrders, users,
+  importJobs,
 } from '../db/schema';
 import { teamIds } from '../lib/team';
 import { can } from '../middleware/auth';
@@ -21,7 +22,7 @@ const r = Router();
 
 export type InboxAction = { path: string; body: Record<string, unknown> };
 export type InboxItem = {
-  kind: 'PURCHASE_ORDER' | 'QUOTATION' | 'GRN' | 'CHALLAN' | 'ORDER_QTY' | 'ACCESSORY_SHEET' | 'REQUISITION' | 'EXPENSE' | 'LEAVE';
+  kind: 'PURCHASE_ORDER' | 'QUOTATION' | 'GRN' | 'CHALLAN' | 'ORDER_QTY' | 'RA_IMPORT' | 'ACCESSORY_SHEET' | 'REQUISITION' | 'EXPENSE' | 'LEAVE';
   id: string; number: string | null; title: string; sub: string; amount: number | null;
   /** the amount already formatted when it is not in ₹ (USD quotes / orders) — amount is then null */ amountText?: string | null;
   date: string | Date; by: string | null;
@@ -108,6 +109,23 @@ r.get('/approvals/inbox', async (req, res) => {
       approve: { label: 'Approve', path: `/challans/${d.id}/approve`, body: {} },
       reject: { label: 'Reject', path: `/challans/${d.id}/reject`, body: {}, field: 'reason', required: true },
     });
+  })());
+
+  if (can(u, 'orders:approve') || u.permissions.includes('*')) jobs.push((async () => {
+    // RA sheets uploaded with quantities certified beyond the order — taken in once Management approves
+    const rows = await db.query.importJobs.findMany({ where: and(eq(importJobs.kind, 'ra-bill'), eq(importJobs.status, 'PENDING_APPROVAL')), orderBy: [asc(importJobs.createdAt)] });
+    await names(rows.map((j) => j.createdById));
+    for (const j of rows) {
+      const doc = (j.rows?.[0] ?? {}) as { raNo?: string; project?: string; clientName?: string };
+      const beyond = ((j.options ?? {}) as { beyond?: { key: string; boq: number; certified: number }[] }).beyond ?? [];
+      out.push({
+        kind: 'RA_IMPORT', id: j.id, number: doc.raNo ? `RA ${doc.raNo}` : null, title: `RA sheet beyond the order — ${doc.project ?? j.fileName}`, amount: null, date: j.createdAt, by: nameOf.get(j.createdById ?? '') ?? null,
+        sub: [doc.clientName, j.fileName].filter(Boolean).join(' · '), note: `${beyond.length} line${beyond.length === 1 ? '' : 's'} certified above the order quantity — approve to take the RA sheet in`,
+        lines: beyond.slice(0, 10).map((b) => `${b.key}: order ${fmtQty(b.boq)} → certified ${fmtQty(b.certified)}`), link: '/invoices/import-ra',
+        approve: { label: 'Approve', path: `/ra-imports/${j.id}/decide`, body: { decision: 'APPROVE' } },
+        reject: { label: 'Reject', path: `/ra-imports/${j.id}/decide`, body: { decision: 'REJECT' }, field: 'comment', required: true },
+      });
+    }
   })());
 
   if (can(u, 'orders:approve')) jobs.push((async () => {

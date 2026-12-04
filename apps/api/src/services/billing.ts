@@ -54,7 +54,8 @@ export type OrderLineBilling = {
  */
 function eligible(stage: MilestoneStage, line: { qty: number; deliveredQty: number; installedQty: number }, basis = 'PROGRESS') {
   // client-certified billing (sites brought in from RA bills): any quantity up to the ordered qty — accounts enter what this RA certifies
-  if (basis === 'CERTIFIED') return line.qty;
+  // — or beyond it, where an uploaded RA bill certified more (delivered / installed above the order quantity)
+  if (basis === 'CERTIFIED') return Math.max(line.qty, stage === 'DELIVERY' ? line.deliveredQty : stage === 'INSTALLATION' ? line.installedQty : Math.max(line.deliveredQty, line.installedQty));
   // material sent beyond the order (approved extra on a challan) is not billable beyond the ordered quantity
   if (stage === 'DELIVERY') return Math.min(line.qty, line.deliveredQty);
   if (stage === 'INSTALLATION') return Math.min(line.qty, line.installedQty);

@@ -5,19 +5,21 @@
  * commit: previous quantities become "billed before the ERP" openings, delivered / installed quantities are brought up to the
  * cumulative figures, and the current quantities become a draft running bill.
  */
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import multer from 'multer';
 import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db';
-import { auditLogs, billingOpenings, clients, importJobs, invoices, items as itemsT, salesOrderItems, salesOrders, sites, type MilestoneStage } from '../db/schema';
+import { users as usersT, auditLogs, billingOpenings, clients, importJobs, invoices, items as itemsT, salesOrderItems, salesOrders, sites, type MilestoneStage } from '../db/schema';
 import { guessItemType, suggestItems, systemGuesser } from '../import/orderMatch';
 import type { DocLine } from '../import/orderDoc';
 import { itemKey, unitKey } from '../lib/itemMatch';
 import { reserveCodes } from '../lib/numbering';
 import { audit } from '../lib/audit';
 import { GSTIN_REGEX, INDIAN_STATES, stateFromGstin } from '../lib/gst';
-import { badRequest, notFound } from '../lib/http';
+import { badRequest, forbidden, notFound } from '../lib/http';
+import { notifyPermission, notifyUsers } from '../lib/notify';
+import { isSuperAdminPerms } from '../lib/loginPolicy';
 import { nextCode } from '../lib/numbering';
 import { can, requirePerm } from '../middleware/auth';
 import { parseRaBill, type ParsedRaBill } from '../import/raBill';
@@ -125,30 +127,81 @@ const commitSchema = z.object({
   })).min(1),
 });
 
+type Job = Awaited<ReturnType<typeof loadJob>>['job'];
+/** May take in quantities certified beyond the order without anyone else's approval. */
+const mayExceed = (u: Request['user']) => isSuperAdminPerms(u.permissions) || can(u, 'orders:approve');
+
 r.post('/ra-imports/:id/commit', perm, async (req, res) => {
   const { job, doc } = await loadJob(req.params.id);
   if (job.status === 'DONE') throw badRequest('This RA sheet has already been imported — upload it again to import another copy');
+  if (job.status === 'PENDING_APPROVAL') throw badRequest('This RA sheet is waiting for Management approval');
   const d = commitSchema.parse(req.body);
+  const out = await commitRa(job, doc, d, req.user, false);
+  if ('pending' in out) return res.status(202).json(out);
+  audit(req, 'import', 'ra_bill', out.orderId, { file: job.fileName, ...out });
+  res.status(201).json(out);
+});
+
+/** RA sheets waiting for Management approval (beyond the order): Management sees all, others their own. */
+r.get('/ra-imports/pending', perm, async (req, res) => {
+  const rows = await db.query.importJobs.findMany({ where: and(eq(importJobs.kind, 'ra-bill'), eq(importJobs.status, 'PENDING_APPROVAL')) });
+  const mine = mayExceed(req.user) ? rows : rows.filter((j) => j.createdById === req.user.id);
+  const who = await db.query.users.findMany({ where: inArray(usersT.id, [...new Set(mine.map((j) => j.createdById).filter((x): x is string => !!x)), '_']), columns: { id: true, name: true } });
+  res.json({ canDecide: mayExceed(req.user), rows: mine.map((j) => {
+    const doc = (j.rows?.[0] ?? {}) as { raNo?: string; project?: string; clientName?: string };
+    return { id: j.id, fileName: j.fileName, raNo: doc.raNo ?? null, project: doc.project ?? null, client: doc.clientName ?? null, at: j.createdAt, by: who.find((u) => u.id === j.createdById)?.name ?? null, beyond: ((j.options ?? {}) as { beyond?: unknown[] }).beyond ?? [] };
+  }) });
+});
+
+/** Management: approve (the sheet is taken in now) or reject an RA sheet with quantities beyond the order. */
+r.post('/ra-imports/:id/decide', async (req, res) => {
+  if (!mayExceed(req.user)) throw forbidden('Only Management approves RA sheets beyond the order quantity');
+  const { decision, comment } = z.object({ decision: z.enum(['APPROVE', 'REJECT']), comment: z.string().trim().nullish() }).parse(req.body);
+  const { job, doc } = await loadJob(req.params.id);
+  if (job.status !== 'PENDING_APPROVAL') throw badRequest('This RA sheet is not waiting for approval');
+  const by = job.createdById;
+  if (decision === 'REJECT') {
+    if (!comment) throw badRequest('Say why it is rejected');
+    await db.update(importJobs).set({ status: 'REJECTED', summary: { rejectedBy: req.user.id, comment } }).where(eq(importJobs.id, job.id));
+    if (by) await notifyUsers([by], { type: 'APPROVAL', title: `RA sheet ${job.fileName} rejected by ${req.user.name}`, body: comment, link: '/invoices/import-ra' }, req.user.id);
+    audit(req, 'reject', 'ra_bill', job.id, { comment });
+    return res.json({ ok: true });
+  }
+  const d = commitSchema.parse((job.options as { pending?: unknown }).pending);
+  const out = await commitRa({ ...job, status: 'PREVIEW' }, doc, d, req.user, true);
+  if (by) await notifyUsers([by], { type: 'APPROVAL', title: `RA sheet ${job.fileName} approved by ${req.user.name}`, body: 'pending' in out ? undefined : `Order ${out.orderNumber}${out.invoiceId ? ' — draft RA bill made' : ''}`, link: 'pending' in out ? '/invoices/import-ra' : `/orders/${out.orderId}` }, req.user.id);
+  audit(req, 'approve', 'ra_bill', 'pending' in out ? job.id : out.orderId, { file: job.fileName, comment });
+  res.json(out);
+});
+
+async function commitRa(job: Job, doc: ParsedRaBill, d: z.infer<typeof commitSchema>, user: Request['user'], approved: boolean) {
+  const body = JSON.parse(JSON.stringify(d));
   const lines = d.lines.filter((l) => l.include);
   if (!lines.length) throw badRequest('Include at least one line');
   for (const l of lines) {
     const sum = r2(l.stages.reduce((a, s) => a + s.percent, 0));
     if (sum !== 100) throw badRequest(`${l.key}: payment break-up adds up to ${sum}% — it must be 100%`);
   }
-  // the client has certified more than the BOQ quantity (executed beyond it): an existing RA bill is taken in as it is —
-  // the order line goes up to the highest cumulative figure, no approval (unlike new deliveries, which need it)
+  // the client has certified more than the order (BOQ) quantity — delivered / billed beyond it. Only for RA sheets:
+  // the order quantity stays; delivered and billing go up to what was certified. Management (and the Super Admin) take it in
+  // directly; anyone else's upload goes to Management for approval first.
   const beyond: { key: string; boq: number; certified: number }[] = [];
   for (const l of lines) {
     const top = Math.max(...l.stages.map((s) => r3(s.prevQty + s.currQty)));
-    if (top > l.qty + 1e-9) { beyond.push({ key: l.key, boq: l.qty, certified: top }); l.qty = top; }
+    if (top > l.qty + 1e-9) beyond.push({ key: l.key, boq: l.qty, certified: top });
   }
   const noItem = lines.filter((l) => !l.itemId && !l.newItem && !l.billOnly);
   if (noItem.length && !d.itemsLater) throw badRequest(`Pick the inventory item for every line (or add it as a new item): ${noItem.slice(0, 8).map((l) => l.key).join(', ')}${noItem.length > 8 ? '…' : ''}`);
-  if (lines.some((l) => !l.itemId && l.newItem) && !can(req.user, 'items:create')) throw badRequest('New inventory items can only be added by Stores — pick existing items, or ask Stores to add them first');
-  if (!d.orderId && !can(req.user, 'orders:create')) throw badRequest('Making the order from the sheet needs the right to create orders — pick the existing order of this project, or ask the order desk');
+  if (lines.some((l) => !l.itemId && l.newItem) && !can(user, 'items:create')) throw badRequest('New inventory items can only be added by Stores — pick existing items, or ask Stores to add them first');
+  if (!d.orderId && !can(user, 'orders:create')) throw badRequest('Making the order from the sheet needs the right to create orders — pick the existing order of this project, or ask the order desk');
   if (!d.clientId && !d.newClient) throw badRequest('Choose the client, or create a new one');
   if (d.newClient?.gstin && !GSTIN_REGEX.test(d.newClient.gstin.toUpperCase())) throw badRequest('The new client\'s GSTIN is not valid');
-  const userId = req.user.id;
+  if (beyond.length && !approved && !mayExceed(user)) {
+    await db.update(importJobs).set({ status: 'PENDING_APPROVAL', options: { ...(job.options ?? {}), pending: body, beyond } }).where(eq(importJobs.id, job.id));
+    await notifyPermission('orders:approve', { type: 'APPROVAL', title: `RA sheet ${job.fileName} needs approval — beyond the order`, body: beyond.slice(0, 6).map((b) => `${b.key}: ${b.boq} → ${b.certified}`).join('; '), link: '/invoices/import-ra' }, user.id);
+    return { pending: true as const, beyond };
+  }
+  const userId = user.id;
   const raLabel = `RA Bill No. ${d.raNo || doc.raNo || '?'}`;
 
   const out = await db.transaction(async (tx) => {
@@ -263,7 +316,7 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
       raisedLines.push({ key: p.l.key, from: p.it.qty, to: p.l.qty });
       p.it.qty = p.l.qty; raised++;
     }
-    if (raisedLines.length) await tx.insert(auditLogs).values({ userId: req.user.id, action: 'ra_qty_raised', entity: 'order', entityId: orderId, data: { lines: raisedLines, beyondBoq: beyond } });
+    if (raisedLines.length) await tx.insert(auditLogs).values({ userId: user.id, action: 'ra_qty_raised', entity: 'order', entityId: orderId, data: { lines: raisedLines, beyondBoq: beyond } });
     if (raised) await recalcOrder(tx, orderId);
     // from now on this site is billed on the client's certified quantities, carrying on from this RA
     await tx.update(salesOrders).set({ billingBasis: 'CERTIFIED' }).where(eq(salesOrders.id, orderId));
@@ -284,7 +337,8 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
     for (const { l, it } of pairs) {
       // the client has certified these quantities: bring delivered / installed up to the cumulative figures (no stock movement)
       const cum = (st: string) => { const s = l.stages.find((x) => x.stage === st); return s ? r3(s.prevQty + s.currQty) : 0; };
-      const dq = Math.min(it.qty, Math.max(it.deliveredQty, cum('DELIVERY'))), iq = Math.min(it.qty, Math.max(it.installedQty, cum('INSTALLATION')));
+      // (may be more than the order quantity when the client certified beyond it)
+      const dq = Math.max(it.deliveredQty, cum('DELIVERY')), iq = Math.max(it.installedQty, cum('INSTALLATION'));
       if (dq !== it.deliveredQty || iq !== it.installedQty) await tx.update(salesOrderItems).set({ deliveredQty: dq, installedQty: iq }).where(eq(salesOrderItems.id, it.id));
     }
 
@@ -324,8 +378,7 @@ r.post('/ra-imports/:id/commit', perm, async (req, res) => {
     await tx.update(importJobs).set({ status: 'DONE', summary }).where(eq(importJobs.id, job.id));
     return summary;
   });
-  audit(req, 'import', 'ra_bill', out.orderId, { file: job.fileName, ...out });
-  res.status(201).json(out);
-});
+  return out;
+}
 
 export default r;

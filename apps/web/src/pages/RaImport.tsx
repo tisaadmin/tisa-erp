@@ -6,11 +6,11 @@ import { Fragment, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Combo } from '../components/Combo';
-import { Badge, Button, Card, Field, Input, KV, PageHeader, Select, cx } from '../components/ui';
+import { Badge, Button, Card, Field, Input, KV, Modal, PageHeader, Select, Textarea, cx } from '../components/ui';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { inr, qty, STAGE_LABEL, toInputDate } from '../lib/format';
-import { useCategories, useClients, useItems } from '../lib/hooks';
+import { useAction, useCategories, useClients, useGet, useItems } from '../lib/hooks';
 
 type Stage = { stage: string; label: string; percent: number; rate: number | null; prevQty: number; currQty: number; cumQty: number; prevAmt: number | null; currAmt: number | null };
 type Line = { key: string; section: string | null; group: string | null; description: string; unit: string | null; qty: number; rate: number; remark: string | null; stages: Stage[]; include?: boolean; qtyFromSheet?: boolean;
@@ -25,7 +25,8 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 
 export function RaImportPage() {
   const nav = useNavigate();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
+  const mayExceed = !!user?.permissions.includes('*') || can('orders:approve');
   const clients = useClients();
   const itemsQ = useItems();
   const cats = useCategories();
@@ -122,6 +123,7 @@ export function RaImportPage() {
           lines: lines.map((l) => ({ key: l.key, include: !!l.include, itemId: l.itemId ?? null, billOnly: !l.itemId && !!l.billOnly, newItem: !l.itemId && l.newItem ? { type: l.newItem.type, categoryId: l.newItem.categoryId, name: l.newItem.name } : null, description: l.description, unit: l.unit || 'Nos', qty: l.qty, rate: l.rate, stages: l.stages.map((s) => ({ stage: s.stage, percent: Number(s.percent), prevQty: s.prevQty, prevAmt: s.prevAmt, currQty: s.currQty })) })),
         },
       });
+      if ((r as any).pending) { toast.success('Sent to Management for approval — the RA sheet is taken in once approved'); nav('/invoices'); return; }
       toast.success(`${r.orderCreated ? `Order ${r.orderNumber} made from the sheet` : `Order ${r.orderNumber}`}${r.qtyRaised ? ` · ${r.qtyRaised} line quantit${r.qtyRaised > 1 ? 'ies' : 'y'} raised` : ''} · ${inr(r.openingTaxable)} recorded as billed earlier${r.invoiceId ? ` · draft RA bill ${inr(r.billTotal)}` : ''}`);
       if (r.itemsToLink) { toast(`${r.itemsToLink} line${r.itemsToLink > 1 ? 's' : ''} still need${r.itemsToLink > 1 ? '' : 's'} an inventory item — link them on the order before issuing the bill`); nav(`/orders/${r.orderId}`); return; }
       nav(r.invoiceId ? `/invoices/${r.invoiceId}` : `/orders/${r.orderId}`);
@@ -133,6 +135,7 @@ export function RaImportPage() {
   let lastSection: string | null = null;
   return (
     <div className="space-y-4">
+      <PendingRaSheets />
       <PageHeader back="/invoices" title="RA bill from the client's sheet"
         subtitle="Upload the running-bill sheet (items with their payment break-up and Previous / Current / Cumulative quantities). Previous quantities are recorded as billed earlier; the current quantities become a draft running bill."
         actions={p && <Button variant="primary" loading={saving} disabled={problems.length > 0} onClick={commit}>{hdr.createBill ? 'Create RA bill' : 'Record previous billing'}</Button>} />
@@ -263,7 +266,7 @@ export function RaImportPage() {
               <input type="checkbox" checked={itemsLater} onChange={(e) => setItemsLater(e.target.checked)} />
               Save now and link the {noItem.length} remaining inventory item{noItem.length > 1 ? 's' : ''} later on the order <span className="text-xs text-amber-700">(the RA bill stays a draft until they are linked)</span></label>}
             {beyond.length > 0 && <div className="w-full rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
-              <b>{beyond.length} line{beyond.length > 1 ? 's' : ''} certified beyond the BOQ quantity</b> — allowed for an existing RA bill; the order quantity is raised to the certified figure (no approval needed):{' '}
+              <b>{beyond.length} line{beyond.length > 1 ? 's' : ''} certified beyond the order quantity</b> — delivered and billed above the order (RA sheets only){mayExceed ? '' : '; this goes to Management for approval before it is taken in'}:{' '}
               {beyond.slice(0, 6).map((b) => `${b.key} ${qty(b.boq)} → ${qty(b.certified)}`).join(' · ')}{beyond.length > 6 ? ` · and ${beyond.length - 6} more` : ''}
             </div>}
             {problems.length > 0 && <ul className="text-sm text-amber-800">{problems.slice(0, 5).map((x) => <li key={x}>• {x}</li>)}{problems.length > 5 && <li>• and {problems.length - 5} more</li>}</ul>}
@@ -307,5 +310,30 @@ function ItemPick({ l, locked, lockedName, sug, itemOpts, catOpts, canCreate, on
         <button type="button" className="text-xs text-slate-500 underline" onClick={() => onChange({ newItem: null })}>Pick an existing item instead</button>
       </div>}
     </div>
+  );
+}
+
+/** RA sheets with quantities beyond the order, waiting for Management: approve (taken in now) or reject. */
+function PendingRaSheets() {
+  const q = useGet<{ canDecide: boolean; rows: { id: string; fileName: string; raNo: string | null; project: string | null; client: string | null; at: string; by: string | null; beyond: { key: string; boq: number; certified: number }[] }[] }>('/ra-imports/pending');
+  const [rej, setRej] = useState<{ id: string; comment: string } | null>(null);
+  const decide = useAction((v: { id: string; decision: 'APPROVE' | 'REJECT'; comment?: string }) => api(`/ra-imports/${v.id}/decide`, { body: { decision: v.decision, comment: v.comment ?? null } }),
+    { success: 'Done', invalidate: [['/ra-imports'], ['/orders'], ['/invoices']], onSuccess: () => setRej(null) });
+  if (!q.data?.rows.length) return null;
+  return (
+    <Card title={`RA sheets waiting for Management approval (${q.data.rows.length})`} pad={false}>
+      <table className="tbl text-sm"><thead><tr><th>Sheet</th><th>Uploaded</th><th>Beyond the order</th><th /></tr></thead>
+        <tbody>{q.data.rows.map((x) => <tr key={x.id}>
+          <td>{x.project ?? x.fileName}<div className="text-xs text-slate-500">{[x.raNo && `RA ${x.raNo}`, x.client].filter(Boolean).join(' · ')}</div></td>
+          <td className="text-xs">{x.by}<div className="text-slate-500">{new Date(x.at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</div></td>
+          <td className="text-xs">{x.beyond.slice(0, 4).map((b) => `${b.key}: ${qty(b.boq)} → ${qty(b.certified)}`).join(' · ')}{x.beyond.length > 4 ? ` · +${x.beyond.length - 4} more` : ''}</td>
+          <td className="whitespace-nowrap text-right">{q.data!.canDecide ? <>
+            <Button size="sm" variant="success" loading={decide.isPending} onClick={() => decide.mutate({ id: x.id, decision: 'APPROVE' })}>Approve</Button>{' '}
+            <Button size="sm" variant="danger" onClick={() => setRej({ id: x.id, comment: '' })}>Reject</Button></> : <span className="text-xs text-slate-500">Waiting for Management</span>}</td>
+        </tr>)}</tbody></table>
+      <Modal open={!!rej} onClose={() => setRej(null)} title="Reject this RA sheet" footer={<><Button onClick={() => setRej(null)}>Cancel</Button><Button variant="danger" disabled={!rej?.comment.trim()} loading={decide.isPending} onClick={() => decide.mutate({ id: rej!.id, decision: 'REJECT', comment: rej!.comment })}>Reject</Button></>}>
+        {rej && <Field label="Why?"><Textarea value={rej.comment} onChange={(e) => setRej({ ...rej, comment: e.target.value })} /></Field>}
+      </Modal>
+    </Card>
   );
 }
