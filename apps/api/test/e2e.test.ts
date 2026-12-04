@@ -2588,10 +2588,4 @@ test('RA sheet lines not needed in inventory: "billing only" — the RA bill is 
   // next RA: the line comes up as billing only already — no mapping
   const p2 = await ok('admin', 'POST', '/ra-imports/parse', undefined, await make(4));
   assert.deepEqual(p2.orders.find((x: any) => x.id === o.id).billingOnly, ['1.2']);
-  // an old RA bill (already billed to the client before the ERP): recorded as billed earlier, no ERP bill; the next ERP RA follows it
-  const old = await ok('admin', 'POST', `/ra-imports/${p2.id}/commit`, { newClient: null, clientId: o.clientId, site: { mode: 'existing', siteId: o.siteId }, orderId: o.id, raNo: '006', gstRate: 18, oldBill: true, lines: lines(p2.doc) });
-  assert.equal(old.invoiceId, null);
-  const bl = (await ok('admin', 'GET', `/orders/${o.id}/billing`)).lines.find((l: any) => l.orderItemId === o.items.find((i: any) => i.sourceKey === '1.1').id);
-  assert.equal(bl.stages.find((s: any) => s.stage === 'DELIVERY').billedQty, 6, 'cumulative of the old RA counts as billed');
-  assert.equal((await ok('admin', 'GET', `/orders/${o.id}`)).raBillOffset, 5, 'next ERP running bill is RA-7');
 });
