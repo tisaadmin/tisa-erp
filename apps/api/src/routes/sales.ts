@@ -442,21 +442,26 @@ r.post('/orders/:id/revise-rates', async (req, res) => {
     if (!o) throw notFound('Order');
     if (['CANCELLED', 'MERGED', 'CLOSED'].includes(o.status)) throw badRequest(`${o.number} is ${o.status.toLowerCase()}`);
     const changed: { line: string; from: number; to: number; stages?: Record<string, number> }[] = [];
-    const bs = keepDone && stages?.length ? await orderBillingStatus(tx, o.id) : null;
+    const bs = keepDone && !undo ? await orderBillingStatus(tx, o.id) : null;
     for (const it of o.items) {
       const sr = { ...(it.stageRates ?? {}) } as Partial<Record<MilestoneStage, number>>;
       const from = { ...(it.stageRateFromQty ?? {}) } as Partial<Record<MilestoneStage, number>>;
-      if (stages?.length) {
-        for (const st of stages) {
+      const terms = (it.paymentTerms ?? o.paymentTerms) as { stage: MilestoneStage }[];
+      // the stages revised on this line: those picked; or, keeping the old rate for what was supplied, every stage;
+      // taking back without stages on a line revised by stage: its revised stages
+      const lineStages: MilestoneStage[] | null = stages?.length ? stages
+        : keepDone && !undo ? terms.map((t) => t.stage)
+        : undo && Object.keys(sr).length ? (Object.keys(sr) as MilestoneStage[]) : null;
+      if (lineStages) {
+        // the quantity supplied before the revision (delivered, or supply already billed): every stage of it stays at the old rate
+        const bl = bs?.lines.find((x) => x.orderItemId === it.id);
+        const supplied = r3(Math.max(Number(it.deliveredQty), bl?.stages.find((x) => x.stage === 'DELIVERY')?.billedQty ?? 0));
+        for (const st of lineStages) {
           if (!keepDone || undo) { delete from[st]; continue; }
-          // done before the revision (delivered / installed, or billed already) stays at the old rate
-          const billed = bs?.lines.find((x) => x.orderItemId === it.id)?.stages.find((x) => x.stage === st)?.billedQty ?? 0;
-          const done = st === 'DELIVERY' ? Number(it.deliveredQty) : st === 'INSTALLATION' ? Number(it.installedQty) : Math.max(Number(it.deliveredQty), Number(it.installedQty));
-          from[st] = r3(Math.max(done, billed));
+          from[st] = supplied;
         }
-        // only these stages: the line rate stays, the stage gets its own rate
-        const terms = (it.paymentTerms ?? o.paymentTerms) as { stage: MilestoneStage }[];
-        for (const st of stages) if (terms.some((t) => t.stage === st)) sr[st] = rnd(sr[st] ?? Number(it.rate));
+        // these stages get their own rate; the line rate stays (the old rate)
+        for (const st of lineStages) if (terms.some((t) => t.stage === st)) sr[st] = rnd(sr[st] ?? Number(it.rate));
         // a stage rate back at the line rate needs no entry
         for (const k of Object.keys(sr) as MilestoneStage[]) if (Math.abs((sr[k] ?? 0) - Number(it.rate)) < 1e-9) delete sr[k];
         for (const k of Object.keys(from) as MilestoneStage[]) if (sr[k] == null) delete from[k];
@@ -469,8 +474,8 @@ r.post('/orders/:id/revise-rates', async (req, res) => {
         changed.push({ line: it.id, from: Number(it.rate), to });
       }
     }
-    if (!stages?.length) await recalcOrder(tx, o.id);
-    const what = `${undo ? 'Revision of ' : ''}${percent > 0 ? '+' : ''}${percent}%${undo ? ' taken back' : ''}${stages?.length ? ` on ${stages.map((s) => s.toLowerCase()).join(', ')} only` : ''}${keepDone && !undo ? ' (what was done before stays at the old rate)' : ''}`;
+    await recalcOrder(tx, o.id);
+    const what = `${undo ? 'Revision of ' : ''}${percent > 0 ? '+' : ''}${percent}%${undo ? ' taken back' : ''}${stages?.length ? ` on ${stages.map((s) => s.toLowerCase()).join(', ')} only` : ''}${keepDone && !undo ? ' (quantity supplied before stays at the old rate for every stage)' : ''}`;
     const line = `Rates: ${what} on ${new Date().toLocaleDateString('en-IN')}${note ? ` — ${note}` : ''}; bills raised before keep their rates.`;
     await tx.update(salesOrders).set({ notes: o.notes ? `${o.notes}\n${line}` : line }).where(eq(salesOrders.id, o.id));
     return { number: o.number, lines: changed.length };
@@ -682,9 +687,10 @@ r.patch('/orders/:id/items/:itemId/progress', requirePerm('orders:edit'), async 
   const set: Record<string, unknown> = {};
   if (d.supplyOldRateUpTo !== undefined) {
     if (!sa) throw forbidden('Only the Super Admin can set where the revised rate starts');
-    if (line.stageRates?.DELIVERY == null) throw badRequest('This line has no revised supply rate');
-    const from = { ...(line.stageRateFromQty ?? {}) };
-    if (d.supplyOldRateUpTo == null) delete from.DELIVERY; else from.DELIVERY = d.supplyOldRateUpTo;
+    if (!line.stageRates || !Object.keys(line.stageRates).length) throw badRequest('This line has no revised rate');
+    // the same quantity for every revised stage: supply, installation and testing of what was supplied before stay at the old rate
+    const from: Partial<Record<MilestoneStage, number>> = {};
+    if (d.supplyOldRateUpTo != null) for (const k of Object.keys(line.stageRates) as MilestoneStage[]) from[k] = d.supplyOldRateUpTo;
     set.stageRateFromQty = Object.keys(from).length ? from : null;
   }
   if (d.installedQty !== undefined) set.installedQty = d.installedQty;

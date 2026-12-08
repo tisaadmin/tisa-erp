@@ -2658,6 +2658,19 @@ test('rate revision: +8% on an order from the next bill; earlier bills keep thei
   await ok('accounts', 'POST', `/invoices/${b3.id}/issue`, {});
   const rm3 = await ok('admin', 'POST', `/invoices/${b3.id}/remake`, { reason: 'check split' });
   assert.deepEqual((await ok('admin', 'GET', `/invoices/${rm3.draftId}`)).items.map((x: any) => [x.qty, x.rate]), [[20, 100], [15, 108]]);
+  // every stage: what was supplied before stays at the old rate for supply AND installation; additional quantity at +8%
+  const o4 = await ok('admin', 'POST', '/orders', { clientId: ctx.client.id, siteId: ctx.site.id, paymentTerms: [{ stage: 'DELIVERY', percent: 60 }, { stage: 'INSTALLATION', percent: 40 }], lines: [{ itemId: ctx.cam.id, description: 'All stages', qty: 100, rate: 100 }] });
+  await ok('admin', 'PATCH', `/orders/${o4.id}`, { billingBasis: 'CERTIFIED' });
+  const l4 = (await ok('admin', 'GET', `/orders/${o4.id}`)).items[0];
+  await ok('admin', 'PATCH', `/orders/${o4.id}/items/${l4.id}/progress`, { deliveredQty: 40 });
+  await ok('admin', 'POST', `/orders/${o4.id}/revise-rates`, { percent: 8, keepDone: true });
+  const l4b = (await ok('admin', 'GET', `/orders/${o4.id}`)).items[0];
+  assert.equal(l4b.rate, 100); assert.deepEqual(l4b.stageRates, { DELIVERY: 108, INSTALLATION: 108 }); assert.deepEqual(l4b.stageRateFromQty, { DELIVERY: 40, INSTALLATION: 40 });
+  const b4 = await ok('accounts', 'POST', '/invoices/running-bill', { orderId: o4.id, lines: [{ orderItemId: l4.id, stage: 'DELIVERY', qty: 50 }, { orderItemId: l4.id, stage: 'INSTALLATION', qty: 45 }] });
+  assert.deepEqual((await ok('accounts', 'GET', `/invoices/${b4.id}`)).items.map((x: any) => [x.milestone, x.qty, x.rate]), [['DELIVERY', 40, 100], ['DELIVERY', 10, 108], ['INSTALLATION', 40, 100], ['INSTALLATION', 5, 108]]);
+  await ok('admin', 'POST', `/orders/${o4.id}/revise-rates`, { percent: 8, undo: true });
+  const l4c = (await ok('admin', 'GET', `/orders/${o4.id}`)).items[0];
+  assert.equal(l4c.rate, 100); assert.equal(l4c.stageRates, null, 'taken back');
   // Super Admin: one line of this bill at another rate (old supply at the old rate)
   assert.equal((await call('accounts', 'PUT', `/invoices/${b2.id}/lines`, { lines: [{ orderItemId: l2.id, stage: 'DELIVERY', qty: 10, rate: 139.37 }] })).status, 403);
   await ok('admin', 'PUT', `/invoices/${b2.id}/lines`, { lines: [{ orderItemId: l2.id, stage: 'DELIVERY', qty: 10, rate: 139.37 }, { orderItemId: l2.id, stage: 'INSTALLATION', qty: 10 }] });
