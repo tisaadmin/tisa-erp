@@ -474,6 +474,8 @@ export const salesOrderItems = pgTable('sales_order_items', {
   sourceKey: text(),
   /** billed as per the client's RA sheet only (description, qty, rate) — no inventory item, never delivered from stores */
   billingOnly: boolean().notNull().default(false),
+  /** rate for particular payment stages when it differs from the line rate (e.g. an escalation on supply only) — { DELIVERY: 1296.5 } */
+  stageRates: jsonb().$type<Partial<Record<MilestoneStage, number>>>(),
 });
 
 /**

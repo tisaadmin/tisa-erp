@@ -22,6 +22,8 @@ export function validateTerms(terms: PaymentTerm[] | null | undefined, label = '
 export type StageStatus = {
   stage: MilestoneStage;
   percent: number;
+  /** rate this stage is billed at (the line rate, or a stage-specific rate after an escalation) */
+  rate: number;
   /** quantity on which this stage can be billed right now */
   eligibleQty: number;
   billedQty: number;
@@ -96,7 +98,7 @@ export async function orderBillingStatus(tx: DbOrTx, orderId: string) {
         const eligibleQty = eligible(t.stage, it, order.billingBasis);
         const billedQty = b ? Number(b.qty) : 0;
         return {
-          stage: t.stage, percent: t.percent, eligibleQty, billedQty, billableQty: t.percent > 0 ? r3(Math.max(0, eligibleQty - billedQty)) : 0, billedAmount: b ? Number(b.taxable) : 0,
+          stage: t.stage, percent: t.percent, rate: it.stageRates?.[t.stage] ?? it.rate, eligibleQty, billedQty, billableQty: t.percent > 0 ? r3(Math.max(0, eligibleQty - billedQty)) : 0, billedAmount: b ? Number(b.taxable) : 0,
           openingQty: openingMap.get(key(it.id, t.stage))?.qty ?? 0,
         };
       }),

@@ -15,7 +15,8 @@ import { calcTotals, CURRENCIES, inCurrency, r3 } from '../lib/gst';
 import { nextNumber } from '../lib/numbering';
 import { pdfToBuffer } from '../lib/pdf';
 import { can, requirePerm, type AuthUser } from '../middleware/auth';
-import { orderBillingStatus, validateTerms } from '../services/billing';
+import { orderBillingStatus, STAGES, validateTerms } from '../services/billing';
+import type { MilestoneStage } from '../db/schema';
 import { getCompany, resolvePlaceOfSupply } from '../services/company';
 import { challanPdf, orderPdf, quotationPdf } from '../services/documents';
 import { lineSchema, priceLines } from '../services/lines';
@@ -425,24 +426,44 @@ const mayEditDraft = (u: Request['user'], o: { createdById: string | null }) => 
  */
 r.post('/orders/:id/revise-rates', async (req, res) => {
   if (!isSuperAdminPerms(req.user.permissions)) throw forbidden('Only the Super Admin can revise the rates of an order');
-  const { percent, note } = z.object({ percent: z.coerce.number().min(-50).max(100).refine((n) => n !== 0, 'Enter the % change'), note: z.string().trim().max(300).nullish() }).parse(req.body);
+  const { percent, note, stages, undo } = z.object({
+    percent: z.coerce.number().min(-50).max(100).refine((n) => n !== 0, 'Enter the % change'), note: z.string().trim().max(300).nullish(),
+    /** only these payment stages (e.g. DELIVERY: an escalation on supply only); none = every stage */
+    stages: z.array(z.enum(STAGES as [MilestoneStage, ...MilestoneStage[]])).nullish(),
+    /** take back an earlier revision of this % (rates return to what they were) */
+    undo: z.boolean().default(false),
+  }).parse(req.body);
+  const factor = undo ? 1 / (1 + percent / 100) : 1 + percent / 100;
+  const rnd = (n: number) => Math.round(n * factor * 100) / 100;
   const out = await db.transaction(async (tx) => {
     const o = await tx.query.salesOrders.findFirst({ where: eq(salesOrders.id, req.params.id), with: { items: true } });
     if (!o) throw notFound('Order');
     if (['CANCELLED', 'MERGED', 'CLOSED'].includes(o.status)) throw badRequest(`${o.number} is ${o.status.toLowerCase()}`);
-    const changed: { line: string; from: number; to: number }[] = [];
+    const changed: { line: string; from: number; to: number; stages?: Record<string, number> }[] = [];
     for (const it of o.items) {
-      const to = Math.round(Number(it.rate) * (1 + percent / 100) * 100) / 100;
-      if (Math.abs(to - Number(it.rate)) < 1e-9) continue;
-      await tx.update(salesOrderItems).set({ rate: to }).where(eq(salesOrderItems.id, it.id));
-      changed.push({ line: it.id, from: Number(it.rate), to });
+      const sr = { ...(it.stageRates ?? {}) } as Partial<Record<MilestoneStage, number>>;
+      if (stages?.length) {
+        // only these stages: the line rate stays, the stage gets its own rate
+        const terms = (it.paymentTerms ?? o.paymentTerms) as { stage: MilestoneStage }[];
+        for (const st of stages) if (terms.some((t) => t.stage === st)) sr[st] = rnd(sr[st] ?? Number(it.rate));
+        // a stage rate back at the line rate needs no entry
+        for (const k of Object.keys(sr) as MilestoneStage[]) if (Math.abs((sr[k] ?? 0) - Number(it.rate)) < 1e-9) delete sr[k];
+        await tx.update(salesOrderItems).set({ stageRates: Object.keys(sr).length ? sr : null }).where(eq(salesOrderItems.id, it.id));
+        changed.push({ line: it.id, from: Number(it.rate), to: Number(it.rate), stages: sr as Record<string, number> });
+      } else {
+        const to = rnd(Number(it.rate));
+        for (const k of Object.keys(sr) as MilestoneStage[]) sr[k] = rnd(sr[k]!);
+        await tx.update(salesOrderItems).set({ rate: to, stageRates: Object.keys(sr).length ? sr : null }).where(eq(salesOrderItems.id, it.id));
+        changed.push({ line: it.id, from: Number(it.rate), to });
+      }
     }
-    await recalcOrder(tx, o.id);
-    const line = `Rates revised ${percent > 0 ? '+' : ''}${percent}% on ${new Date().toLocaleDateString('en-IN')}${note ? ` — ${note}` : ''}; bills raised before keep their rates.`;
+    if (!stages?.length) await recalcOrder(tx, o.id);
+    const what = `${undo ? 'Revision of ' : ''}${percent > 0 ? '+' : ''}${percent}%${undo ? ' taken back' : ''}${stages?.length ? ` on ${stages.map((s) => s.toLowerCase()).join(', ')} only` : ''}`;
+    const line = `Rates: ${what} on ${new Date().toLocaleDateString('en-IN')}${note ? ` — ${note}` : ''}; bills raised before keep their rates.`;
     await tx.update(salesOrders).set({ notes: o.notes ? `${o.notes}\n${line}` : line }).where(eq(salesOrders.id, o.id));
     return { number: o.number, lines: changed.length };
   });
-  audit(req, 'revise_rates', 'order', req.params.id, { percent, note, lines: out.lines });
+  audit(req, 'revise_rates', 'order', req.params.id, { percent, note, stages, undo, lines: out.lines });
   res.json(out);
 });
 

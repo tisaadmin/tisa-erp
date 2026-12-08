@@ -2625,4 +2625,21 @@ test('rate revision: +8% on an order from the next bill; earlier bills keep thei
   const nd = await ok('admin', 'GET', `/invoices/${rm.draftId}`);
   assert.equal(nd.taxable, 3 * 1080);
   assert.equal((await ok('accounts', 'POST', `/invoices/${rm.draftId}/issue`, {})).raBillNo, ra2i.raBillNo, 'keeps its RA number');
+  // escalation on supply only: take back the +8% on all stages, then +8% on Supply (Delivery) only
+  const o2 = await ok('admin', 'POST', '/orders', { clientId: ctx.client.id, siteId: ctx.site.id, paymentTerms: [{ stage: 'DELIVERY', percent: 60 }, { stage: 'INSTALLATION', percent: 40 }], lines: [{ itemId: ctx.cam.id, description: 'Cable esc', qty: 100, rate: 139.37 }] });
+  await ok('admin', 'PATCH', `/orders/${o2.id}`, { billingBasis: 'CERTIFIED' });
+  await ok('admin', 'POST', `/orders/${o2.id}/revise-rates`, { percent: 8 });
+  assert.equal((await ok('admin', 'GET', `/orders/${o2.id}`)).items[0].rate, 150.52);
+  await ok('admin', 'POST', `/orders/${o2.id}/revise-rates`, { percent: 8, undo: true });
+  assert.equal((await ok('admin', 'GET', `/orders/${o2.id}`)).items[0].rate, 139.37, 'back to the old rate exactly');
+  await ok('admin', 'POST', `/orders/${o2.id}/revise-rates`, { percent: 8, stages: ['DELIVERY'] });
+  const l2 = (await ok('admin', 'GET', `/orders/${o2.id}`)).items[0];
+  assert.equal(l2.rate, 139.37); assert.equal(l2.stageRates.DELIVERY, 150.52);
+  const b2 = await ok('accounts', 'POST', '/invoices/running-bill', { orderId: o2.id, lines: [{ orderItemId: l2.id, stage: 'DELIVERY', qty: 10 }, { orderItemId: l2.id, stage: 'INSTALLATION', qty: 10 }] });
+  const b2d = await ok('accounts', 'GET', `/invoices/${b2.id}`);
+  assert.equal(b2d.taxable, Math.round((10 * 150.52 * 0.6 + 10 * 139.37 * 0.4) * 100) / 100, 'new supply at +8%, installation at the old rate');
+  // Super Admin: one line of this bill at another rate (old supply at the old rate)
+  assert.equal((await call('accounts', 'PUT', `/invoices/${b2.id}/lines`, { lines: [{ orderItemId: l2.id, stage: 'DELIVERY', qty: 10, rate: 139.37 }] })).status, 403);
+  await ok('admin', 'PUT', `/invoices/${b2.id}/lines`, { lines: [{ orderItemId: l2.id, stage: 'DELIVERY', qty: 10, rate: 139.37 }, { orderItemId: l2.id, stage: 'INSTALLATION', qty: 10 }] });
+  assert.equal((await ok('accounts', 'GET', `/invoices/${b2.id}`)).taxable, Math.round((10 * 139.37 * 0.6 + 10 * 139.37 * 0.4) * 100) / 100);
 });

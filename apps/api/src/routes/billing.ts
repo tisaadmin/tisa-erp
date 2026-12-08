@@ -168,7 +168,7 @@ async function buildRaRows(tx: Tx, d: { orderId: string; lines?: { orderItemId: 
     used.set(k, already + w.qty);
     return {
       orderItemId: l.orderItemId, itemId: l.itemId, description: `${l.description} — ${STAGE_LABEL[w.stage]} @ ${st.percent}%`, hsnSac: l.hsnSac, unit: l.unit,
-      milestone: w.stage, milestonePercent: st.percent, qty: w.qty, rate: l.rate, discountPct: l.discountPct, gstRate: l.gstRate, sortOrder: i,
+      milestone: w.stage, milestonePercent: st.percent, qty: w.qty, rate: st.rate, discountPct: l.discountPct, gstRate: l.gstRate, sortOrder: i,
     };
   });
   const { lines: calcs, totals: t0 } = calcTotals(rows, ctx.isInterState);
@@ -196,7 +196,9 @@ export async function createRunningBill(tx: Tx, d: z.infer<typeof raSchema>, use
  * 0 takes a line off the bill. Checked again against what is still billable on the order; own wording / HSN on a line stays.
  */
 r.put('/invoices/:id/lines', requirePerm('invoices:create'), async (req, res) => {
-  const { lines } = z.object({ lines: z.array(z.object({ orderItemId: z.string(), stage: z.enum(STAGES as [MilestoneStage, ...MilestoneStage[]]), qty: z.coerce.number().min(0) })).min(1) }).parse(req.body);
+  const { lines } = z.object({ lines: z.array(z.object({ orderItemId: z.string(), stage: z.enum(STAGES as [MilestoneStage, ...MilestoneStage[]]), qty: z.coerce.number().min(0),
+    /** Super Admin: this bill's rate for the line (e.g. old supply at the old rate after an escalation) */ rate: z.coerce.number().min(0).nullish() })).min(1) }).parse(req.body);
+  if (lines.some((l) => l.rate != null) && !isSuperAdminPerms(req.user.permissions)) throw forbidden('Only the Super Admin can change a rate on the bill');
   const out = await db.transaction(async (tx) => {
     const inv = await tx.query.invoices.findFirst({ where: eq(invoices.id, req.params.id), with: { items: true } });
     if (!inv) throw notFound('Invoice');
@@ -207,7 +209,16 @@ r.put('/invoices/:id/lines', requirePerm('invoices:create'), async (req, res) =>
     const own = new Map(inv.items.map((l) => [`${l.orderItemId}|${l.milestone}`, l]));
     // the draft's own lines must not count as already billed while it is re-priced
     await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, inv.id));
-    const { rows, calcs, totals } = await buildRaRows(tx, { orderId: inv.orderId, lines: keep });
+    const built = await buildRaRows(tx, { orderId: inv.orderId, lines: keep });
+    let { calcs, totals } = built;
+    const { rows } = built;
+    // a rate set on this bill only (the order keeps its rates)
+    const rateOf = new Map(keep.filter((l) => l.rate != null).map((l) => [`${l.orderItemId}|${l.stage}`, Number(l.rate)]));
+    if (rateOf.size) {
+      for (const row of rows) { const r0 = rateOf.get(`${row.orderItemId}|${row.milestone}`); if (r0 != null) row.rate = r0; }
+      const again = calcTotals(rows, built.ctx.isInterState);
+      calcs = again.lines; totals = inCurrency(again.totals, built.order.currency);
+    }
     await tx.update(invoices).set({ ...totals }).where(eq(invoices.id, inv.id));
     await tx.insert(invoiceItems).values(rows.map((row, i) => {
       const was = own.get(`${row.orderItemId}|${row.milestone}`);

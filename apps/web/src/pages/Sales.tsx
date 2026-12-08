@@ -438,7 +438,7 @@ export function OrderDetail() {
   const raTaxable = useMemo(() => {
     if (!ra || !billing.data) return 0;
     let t = 0;
-    for (const l of billing.data.lines) for (const s of l.stages) t += (ra[`${l.orderItemId}|${s.stage}`] ?? 0) * l.rate * s.percent / 100;
+    for (const l of billing.data.lines) for (const s of l.stages) t += (ra[`${l.orderItemId}|${s.stage}`] ?? 0) * ((s as { rate?: number }).rate ?? l.rate) * s.percent / 100;
     return t;
   }, [ra, billing.data]);
   if (!o) return <Spinner />;
@@ -923,11 +923,11 @@ function SiteGroups({ rows, onSite }: { rows: any[]; onSite: (siteId: string) =>
 
 /** Super Admin: all rates of the order up / down by a % — from the next bill on; bills already raised keep their rates. */
 function ReviseRatesButton({ orderId, number }: { orderId: string; number: string }) {
-  const [f, setF] = useState<{ percent: string; note: string } | null>(null);
-  const save = useAction(() => api<{ lines: number }>(`/orders/${orderId}/revise-rates`, { body: { percent: Number(f!.percent), note: f!.note || null } }),
+  const [f, setF] = useState<{ percent: string; note: string; stages: string[]; undo: boolean } | null>(null);
+  const save = useAction(() => api<{ lines: number }>(`/orders/${orderId}/revise-rates`, { body: { percent: Number(f!.percent), note: f!.note || null, stages: f!.stages.length ? f!.stages : null, undo: f!.undo } }),
     { invalidate: [['/orders'], [`/orders/${orderId}`]], onSuccess: (r) => { toast.success(`Rates revised on ${r.lines} line(s) — new bills use them`); setF(null); } });
   return <>
-    <Button onClick={() => setF({ percent: '', note: '' })}>Revise rates %</Button>
+    <Button onClick={() => setF({ percent: '', note: '', stages: [], undo: false })}>Revise rates %</Button>
     <Modal open={!!f} onClose={() => setF(null)} title={`Revise all rates of ${number}`}
       footer={<><Button onClick={() => setF(null)}>Cancel</Button><Button variant="primary" disabled={!Number(f?.percent)} loading={save.isPending} onClick={() => save.mutate(undefined)}>Revise rates</Button></>}>
       {f && <div className="space-y-3">
@@ -936,6 +936,13 @@ function ReviseRatesButton({ orderId, number }: { orderId: string; number: strin
           <Field label="Change %" hint="e.g. 8 for +8%, -5 for −5%"><Input type="number" step="any" value={f.percent} onChange={(e) => setF({ ...f, percent: e.target.value })} /></Field>
           <Field label="Note"><Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="e.g. escalation from RA-5" /></Field>
         </div>
+        <div>
+          <div className="label">Apply to</div>
+          <div className="flex flex-wrap gap-3 text-sm">{[['DELIVERY', 'Supply'], ['INSTALLATION', 'Installation'], ['TESTING', 'Testing'], ['COMMISSIONING', 'Commissioning'], ['HANDOVER', 'Handover'], ['ADVANCE', 'Advance']].map(([v, l]) => (
+            <label key={v} className="flex items-center gap-1.5"><input type="checkbox" checked={f.stages.includes(v)} onChange={(e) => setF({ ...f, stages: e.target.checked ? [...f.stages, v] : f.stages.filter((x) => x !== v) })} />{l}</label>))}</div>
+          <p className="mt-1 text-xs text-slate-500">{f.stages.length ? 'Only these stages are billed at the new rate; the other stages keep the line rate.' : 'Nothing ticked = every stage.'}</p>
+        </div>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.undo} onChange={(e) => setF({ ...f, undo: e.target.checked })} />Take back an earlier revision of this % (rates return to what they were)</label>
       </div>}
     </Modal>
   </>;

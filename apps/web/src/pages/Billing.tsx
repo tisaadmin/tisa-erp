@@ -254,10 +254,14 @@ function DraftLineHsn({ invoiceId, line }: { invoiceId: string; line: any }) {
 /** Draft RA bill (also one from an uploaded RA sheet): change the quantity billed per line and stage, or add lines still billable. */
 function EditRaQuantities({ inv }: { inv: any }) {
   const [open, setOpen] = useState(false);
-  type BL = { orderItemId: string; description: string; unit: string; rate: number; stages: { stage: string; percent: number; billedQty: number; billableQty: number }[] };
+  type BL = { orderItemId: string; description: string; unit: string; rate: number; stages: { stage: string; percent: number; billedQty: number; billableQty: number; rate?: number }[] };
   const billing = useGet<{ lines: BL[] }>(open ? `/orders/${inv.orderId}/billing` : null);
   const onBill = useMemo(() => new Map<string, number>(inv.items.filter((l: any) => l.orderItemId && l.milestone).map((l: any) => [`${l.orderItemId}|${l.milestone}`, Number(l.qty)])), [inv.items]);
   const [q, setQ] = useState<Record<string, number>>({});
+  const { user } = useAuth();
+  const sa = !!user?.permissions.includes('*');
+  const [rt, setRt] = useState<Record<string, number>>({});
+  const rateOnBill = useMemo(() => new Map<string, number>(inv.items.filter((l: any) => l.orderItemId && l.milestone).map((l: any) => [`${l.orderItemId}|${l.milestone}`, Number(l.rate)])), [inv.items]);
   const rows = useMemo(() => (billing.data?.lines ?? []).flatMap((l) => l.stages.filter((s) => s.percent > 0).map((s) => {
     const k = `${l.orderItemId}|${s.stage}`;
     const cur = onBill.get(k) ?? 0;
@@ -265,8 +269,8 @@ function EditRaQuantities({ inv }: { inv: any }) {
     return { k, l, s, cur, max: Math.round((s.billableQty + cur) * 1000) / 1000 };
   })).filter((r) => r.cur > 0 || r.max > 0), [billing.data, onBill]);
   const val = (k: string, cur: number) => (q[k] ?? cur);
-  const save = useAction(() => api(`/invoices/${inv.id}/lines`, { method: 'PUT', body: { lines: rows.map((r) => ({ orderItemId: r.l.orderItemId, stage: r.s.stage, qty: val(r.k, r.cur) })).filter((x) => x.qty > 0) } }),
-    { success: 'Quantities updated', invalidate: [['/invoices'], ['/orders']], onSuccess: () => { setOpen(false); setQ({}); } });
+  const save = useAction(() => api(`/invoices/${inv.id}/lines`, { method: 'PUT', body: { lines: rows.map((r) => ({ orderItemId: r.l.orderItemId, stage: r.s.stage, qty: val(r.k, r.cur), ...(sa && (rt[r.k] ?? rateOnBill.get(r.k)) != null ? { rate: rt[r.k] ?? rateOnBill.get(r.k) } : {}) })).filter((x) => x.qty > 0) } }),
+    { success: 'Quantities updated', invalidate: [['/invoices'], ['/orders']], onSuccess: () => { setOpen(false); setQ({}); setRt({}); } });
   const over = rows.filter((r) => val(r.k, r.cur) > r.max + 1e-9);
   return <>
     <Button onClick={() => setOpen(true)}>Edit quantities</Button>
@@ -275,11 +279,12 @@ function EditRaQuantities({ inv }: { inv: any }) {
       {!billing.data ? <Spinner /> : <>
         <p className="mb-2 text-sm text-slate-600">Change a quantity, set 0 to take a line off the bill, or enter a quantity on a line not on it yet. The most you can bill is what the order still has left at that stage.</p>
         <div className="max-h-[60vh] overflow-y-auto"><table className="tbl text-sm">
-          <thead><tr><th>Line</th><th>Stage</th><th className="text-right">Billed elsewhere</th><th className="text-right">Max</th><th className="w-32 text-right">On this bill</th></tr></thead>
+          <thead><tr><th>Line</th><th>Stage</th><th className="text-right">Billed elsewhere</th><th className="text-right">Max</th><th className="w-32 text-right">On this bill</th>{sa && <th className="w-32 text-right">Rate (this bill)</th>}</tr></thead>
           <tbody>{rows.map((r) => <tr key={r.k} className={r.cur > 0 ? '' : 'text-slate-500'}>
             <td className="max-w-md">{r.l.description}</td><td>{label(r.s.stage)} {r.s.percent}%</td>
             <td className="num">{Math.round((r.s.billedQty - r.cur) * 1000) / 1000}</td><td className="num">{r.max} {r.l.unit}</td>
             <td><Input type="number" min={0} step="any" className={cx('py-1 text-right', val(r.k, r.cur) > r.max + 1e-9 && 'border-red-400')} value={val(r.k, r.cur)} onChange={(e) => setQ({ ...q, [r.k]: Number(e.target.value) })} /></td>
+            {sa && <td><Input type="number" min={0} step="any" className="py-1 text-right" value={rt[r.k] ?? rateOnBill.get(r.k) ?? r.s.rate ?? r.l.rate} onChange={(e) => setRt({ ...rt, [r.k]: Number(e.target.value) })} /></td>}
           </tr>)}</tbody>
         </table></div>
         {over.length > 0 && <p className="mt-2 text-sm text-red-600">{over.length} line(s) are more than the order has left to bill.</p>}
