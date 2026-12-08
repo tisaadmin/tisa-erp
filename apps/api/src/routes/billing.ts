@@ -223,7 +223,7 @@ r.put('/invoices/:id/lines', requirePerm('invoices:create'), async (req, res) =>
     // a rate set on this bill only (the order keeps its rates)
     const rateOf = new Map(keep.filter((l) => l.rate != null).map((l) => [`${l.orderItemId}|${l.stage}`, Number(l.rate)]));
     if (rateOf.size) {
-      for (const row of rows) { const r0 = rateOf.get(`${row.orderItemId}|${row.milestone}`); if (r0 != null) row.rate = r0; }
+      for (const row of rows) { const r0 = rateOf.get(`${row.orderItemId}|${row.milestone}`); if (r0 != null && Math.abs(r0 - row.rate) > 1e-9) { row.rate = r0; row.description = row.description.replace(/ \((old|revised) rate\)$/, ''); } }
       const again = calcTotals(rows, built.ctx.isInterState);
       calcs = again.lines; totals = inCurrency(again.totals, built.order.currency);
     }
