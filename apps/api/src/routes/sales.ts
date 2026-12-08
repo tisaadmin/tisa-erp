@@ -667,7 +667,9 @@ r.patch('/orders/:id/items/:itemId/item', async (req, res) => {
 
 /** Site progress: record installed quantity per line (drives "Against Installation" billing). */
 r.patch('/orders/:id/items/:itemId/progress', requirePerm('orders:edit'), async (req, res) => {
-  const d = z.object({ installedQty: z.coerce.number().min(0).optional(), deliveredQty: z.coerce.number().min(0).optional() }).parse(req.body);
+  const d = z.object({ installedQty: z.coerce.number().min(0).optional(), deliveredQty: z.coerce.number().min(0).optional(),
+    /** Super Admin: up to this cumulative supply quantity the old (line) rate applies; beyond it the revised supply rate */
+    supplyOldRateUpTo: z.coerce.number().min(0).nullish() }).parse(req.body);
   const line = await db.query.salesOrderItems.findFirst({ where: and(eq(salesOrderItems.id, req.params.itemId), eq(salesOrderItems.orderId, req.params.id)) });
   if (!line) throw notFound('Order line');
   const sa = isSuperAdminPerms(req.user.permissions);
@@ -677,12 +679,20 @@ r.patch('/orders/:id/items/:itemId/progress', requirePerm('orders:edit'), async 
   if (d.deliveredQty !== undefined && !sa) throw forbidden('Only the Super Admin can correct the delivered quantity — it comes from delivery challans');
   if (d.installedQty !== undefined && d.installedQty > line.qty && !aboveOk) throw badRequest(`Installed qty cannot exceed ordered qty (${line.qty})`);
   if (d.deliveredQty !== undefined && d.deliveredQty > line.qty && !aboveOk) throw badRequest(`Delivered qty cannot exceed ordered qty (${line.qty})`);
-  const set: Record<string, number> = {};
+  const set: Record<string, unknown> = {};
+  if (d.supplyOldRateUpTo !== undefined) {
+    if (!sa) throw forbidden('Only the Super Admin can set where the revised rate starts');
+    if (line.stageRates?.DELIVERY == null) throw badRequest('This line has no revised supply rate');
+    const from = { ...(line.stageRateFromQty ?? {}) };
+    if (d.supplyOldRateUpTo == null) delete from.DELIVERY; else from.DELIVERY = d.supplyOldRateUpTo;
+    set.stageRateFromQty = Object.keys(from).length ? from : null;
+  }
   if (d.installedQty !== undefined) set.installedQty = d.installedQty;
   if (d.deliveredQty !== undefined) set.deliveredQty = d.deliveredQty;
   if (!Object.keys(set).length) throw badRequest('Nothing to change');
   const [row] = await db.update(salesOrderItems).set(set).where(eq(salesOrderItems.id, line.id)).returning();
   if (d.deliveredQty !== undefined) audit(req, 'correct_delivered', 'order', req.params.id, { line: line.id, from: line.deliveredQty, to: d.deliveredQty });
+  if (d.supplyOldRateUpTo !== undefined) audit(req, 'old_rate_up_to', 'order', req.params.id, { line: line.id, from: line.stageRateFromQty?.DELIVERY ?? null, to: d.supplyOldRateUpTo });
   await db.update(salesOrders).set({ status: 'IN_PROGRESS' }).where(and(eq(salesOrders.id, req.params.id), eq(salesOrders.status, 'OPEN')));
   res.json(row);
 });

@@ -2650,6 +2650,10 @@ test('rate revision: +8% on an order from the next bill; earlier bills keep thei
   const b3 = await ok('accounts', 'POST', '/invoices/running-bill', { orderId: o3.id, lines: [{ orderItemId: l3.id, stage: 'DELIVERY', qty: 35 }] });
   const b3d = await ok('accounts', 'GET', `/invoices/${b3.id}`);
   assert.deepEqual(b3d.items.map((x: any) => [x.qty, x.rate]), [[20, 100], [15, 108]], '20 delivered before at the old rate, 15 new at +8%');
+  // Super Admin moves where the revised rate starts (e.g. part of the delivered quantity is new supply)
+  await ok('admin', 'PATCH', `/orders/${o3.id}/items/${l3.id}/progress`, { supplyOldRateUpTo: 25 });
+  assert.equal((await ok('admin', 'GET', `/orders/${o3.id}`)).items[0].stageRateFromQty.DELIVERY, 25);
+  await ok('admin', 'PATCH', `/orders/${o3.id}/items/${l3.id}/progress`, { supplyOldRateUpTo: 30 });
   // remade, the split is kept
   await ok('accounts', 'POST', `/invoices/${b3.id}/issue`, {});
   const rm3 = await ok('admin', 'POST', `/invoices/${b3.id}/remake`, { reason: 'check split' });
