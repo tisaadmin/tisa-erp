@@ -426,12 +426,14 @@ const mayEditDraft = (u: Request['user'], o: { createdById: string | null }) => 
  */
 r.post('/orders/:id/revise-rates', async (req, res) => {
   if (!isSuperAdminPerms(req.user.permissions)) throw forbidden('Only the Super Admin can revise the rates of an order');
-  const { percent, note, stages, undo } = z.object({
+  const { percent, note, stages, undo, keepDone } = z.object({
     percent: z.coerce.number().min(-50).max(100).refine((n) => n !== 0, 'Enter the % change'), note: z.string().trim().max(300).nullish(),
     /** only these payment stages (e.g. DELIVERY: an escalation on supply only); none = every stage */
     stages: z.array(z.enum(STAGES as [MilestoneStage, ...MilestoneStage[]])).nullish(),
     /** take back an earlier revision of this % (rates return to what they were) */
     undo: z.boolean().default(false),
+    /** with stages: what has already been delivered / installed stays at the old rate when it is billed later */
+    keepDone: z.boolean().default(false),
   }).parse(req.body);
   const factor = undo ? 1 / (1 + percent / 100) : 1 + percent / 100;
   const rnd = (n: number) => Math.round(n * factor * 100) / 100;
@@ -440,15 +442,25 @@ r.post('/orders/:id/revise-rates', async (req, res) => {
     if (!o) throw notFound('Order');
     if (['CANCELLED', 'MERGED', 'CLOSED'].includes(o.status)) throw badRequest(`${o.number} is ${o.status.toLowerCase()}`);
     const changed: { line: string; from: number; to: number; stages?: Record<string, number> }[] = [];
+    const bs = keepDone && stages?.length ? await orderBillingStatus(tx, o.id) : null;
     for (const it of o.items) {
       const sr = { ...(it.stageRates ?? {}) } as Partial<Record<MilestoneStage, number>>;
+      const from = { ...(it.stageRateFromQty ?? {}) } as Partial<Record<MilestoneStage, number>>;
       if (stages?.length) {
+        for (const st of stages) {
+          if (!keepDone || undo) { delete from[st]; continue; }
+          // done before the revision (delivered / installed, or billed already) stays at the old rate
+          const billed = bs?.lines.find((x) => x.orderItemId === it.id)?.stages.find((x) => x.stage === st)?.billedQty ?? 0;
+          const done = st === 'DELIVERY' ? Number(it.deliveredQty) : st === 'INSTALLATION' ? Number(it.installedQty) : Math.max(Number(it.deliveredQty), Number(it.installedQty));
+          from[st] = r3(Math.max(done, billed));
+        }
         // only these stages: the line rate stays, the stage gets its own rate
         const terms = (it.paymentTerms ?? o.paymentTerms) as { stage: MilestoneStage }[];
         for (const st of stages) if (terms.some((t) => t.stage === st)) sr[st] = rnd(sr[st] ?? Number(it.rate));
         // a stage rate back at the line rate needs no entry
         for (const k of Object.keys(sr) as MilestoneStage[]) if (Math.abs((sr[k] ?? 0) - Number(it.rate)) < 1e-9) delete sr[k];
-        await tx.update(salesOrderItems).set({ stageRates: Object.keys(sr).length ? sr : null }).where(eq(salesOrderItems.id, it.id));
+        for (const k of Object.keys(from) as MilestoneStage[]) if (sr[k] == null) delete from[k];
+        await tx.update(salesOrderItems).set({ stageRates: Object.keys(sr).length ? sr : null, stageRateFromQty: Object.keys(from).length ? from : null }).where(eq(salesOrderItems.id, it.id));
         changed.push({ line: it.id, from: Number(it.rate), to: Number(it.rate), stages: sr as Record<string, number> });
       } else {
         const to = rnd(Number(it.rate));
@@ -458,12 +470,12 @@ r.post('/orders/:id/revise-rates', async (req, res) => {
       }
     }
     if (!stages?.length) await recalcOrder(tx, o.id);
-    const what = `${undo ? 'Revision of ' : ''}${percent > 0 ? '+' : ''}${percent}%${undo ? ' taken back' : ''}${stages?.length ? ` on ${stages.map((s) => s.toLowerCase()).join(', ')} only` : ''}`;
+    const what = `${undo ? 'Revision of ' : ''}${percent > 0 ? '+' : ''}${percent}%${undo ? ' taken back' : ''}${stages?.length ? ` on ${stages.map((s) => s.toLowerCase()).join(', ')} only` : ''}${keepDone && !undo ? ' (what was done before stays at the old rate)' : ''}`;
     const line = `Rates: ${what} on ${new Date().toLocaleDateString('en-IN')}${note ? ` — ${note}` : ''}; bills raised before keep their rates.`;
     await tx.update(salesOrders).set({ notes: o.notes ? `${o.notes}\n${line}` : line }).where(eq(salesOrders.id, o.id));
     return { number: o.number, lines: changed.length };
   });
-  audit(req, 'revise_rates', 'order', req.params.id, { percent, note, stages, undo, lines: out.lines });
+  audit(req, 'revise_rates', 'order', req.params.id, { percent, note, stages, undo, keepDone, lines: out.lines });
   res.json(out);
 });
 

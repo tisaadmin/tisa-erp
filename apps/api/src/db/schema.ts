@@ -476,6 +476,8 @@ export const salesOrderItems = pgTable('sales_order_items', {
   billingOnly: boolean().notNull().default(false),
   /** rate for particular payment stages when it differs from the line rate (e.g. an escalation on supply only) — { DELIVERY: 1296.5 } */
   stageRates: jsonb().$type<Partial<Record<MilestoneStage, number>>>(),
+  /** the stage rate applies only beyond this cumulative quantity of the stage — what was delivered before the revision stays at the line rate */
+  stageRateFromQty: jsonb().$type<Partial<Record<MilestoneStage, number>>>(),
 });
 
 /**

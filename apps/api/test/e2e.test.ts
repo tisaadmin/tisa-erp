@@ -2638,6 +2638,22 @@ test('rate revision: +8% on an order from the next bill; earlier bills keep thei
   const b2 = await ok('accounts', 'POST', '/invoices/running-bill', { orderId: o2.id, lines: [{ orderItemId: l2.id, stage: 'DELIVERY', qty: 10 }, { orderItemId: l2.id, stage: 'INSTALLATION', qty: 10 }] });
   const b2d = await ok('accounts', 'GET', `/invoices/${b2.id}`);
   assert.equal(b2d.taxable, Math.round((10 * 150.52 * 0.6 + 10 * 139.37 * 0.4) * 100) / 100, 'new supply at +8%, installation at the old rate');
+  // already delivered stays at the old rate: 30 delivered before the revision, billed later → split on the bill
+  const o3 = await ok('admin', 'POST', '/orders', { clientId: ctx.client.id, siteId: ctx.site.id, paymentTerms: [{ stage: 'DELIVERY', percent: 100 }], lines: [{ itemId: ctx.cam.id, description: 'Cable old+new', qty: 100, rate: 100 }] });
+  await ok('admin', 'PATCH', `/orders/${o3.id}`, { billingBasis: 'CERTIFIED' });
+  const l3 = (await ok('admin', 'GET', `/orders/${o3.id}`)).items[0];
+  await ok('admin', 'PATCH', `/orders/${o3.id}/items/${l3.id}/progress`, { deliveredQty: 30 });
+  const b3a = await ok('accounts', 'POST', '/invoices/running-bill', { orderId: o3.id, lines: [{ orderItemId: l3.id, stage: 'DELIVERY', qty: 10 }] });
+  await ok('accounts', 'POST', `/invoices/${b3a.id}/issue`, {});
+  await ok('admin', 'POST', `/orders/${o3.id}/revise-rates`, { percent: 8, stages: ['DELIVERY'], keepDone: true });
+  assert.equal((await ok('admin', 'GET', `/orders/${o3.id}`)).items[0].stageRateFromQty.DELIVERY, 30);
+  const b3 = await ok('accounts', 'POST', '/invoices/running-bill', { orderId: o3.id, lines: [{ orderItemId: l3.id, stage: 'DELIVERY', qty: 35 }] });
+  const b3d = await ok('accounts', 'GET', `/invoices/${b3.id}`);
+  assert.deepEqual(b3d.items.map((x: any) => [x.qty, x.rate]), [[20, 100], [15, 108]], '20 delivered before at the old rate, 15 new at +8%');
+  // remade, the split is kept
+  await ok('accounts', 'POST', `/invoices/${b3.id}/issue`, {});
+  const rm3 = await ok('admin', 'POST', `/invoices/${b3.id}/remake`, { reason: 'check split' });
+  assert.deepEqual((await ok('admin', 'GET', `/invoices/${rm3.draftId}`)).items.map((x: any) => [x.qty, x.rate]), [[20, 100], [15, 108]]);
   // Super Admin: one line of this bill at another rate (old supply at the old rate)
   assert.equal((await call('accounts', 'PUT', `/invoices/${b2.id}/lines`, { lines: [{ orderItemId: l2.id, stage: 'DELIVERY', qty: 10, rate: 139.37 }] })).status, 403);
   await ok('admin', 'PUT', `/invoices/${b2.id}/lines`, { lines: [{ orderItemId: l2.id, stage: 'DELIVERY', qty: 10, rate: 139.37 }, { orderItemId: l2.id, stage: 'INSTALLATION', qty: 10 }] });

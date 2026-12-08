@@ -153,7 +153,8 @@ async function buildRaRows(tx: Tx, d: { orderId: string; lines?: { orderItemId: 
   if (!wanted.length) throw badRequest('Nothing is billable for the selected milestones yet (check deliveries / installed quantities)');
 
   const used = new Map<string, number>();
-  const rows = wanted.map((w, i) => {
+  let n = 0;
+  const rows = wanted.flatMap((w, i) => {
     const l = byId.get(w.orderItemId);
     if (!l) throw badRequest(`Line ${i + 1} is not part of this order`);
     const st = l.stages.find((s) => s.stage === w.stage);
@@ -166,10 +167,17 @@ async function buildRaRows(tx: Tx, d: { orderId: string; lines?: { orderItemId: 
       throw badRequest(`${l.description} — ${STAGE_LABEL[w.stage]}: only ${r3(st.billableQty - already)} ${l.unit} billable (eligible ${st.eligibleQty}, billed ${st.billedQty})`);
     }
     used.set(k, already + w.qty);
-    return {
-      orderItemId: l.orderItemId, itemId: l.itemId, description: `${l.description} — ${STAGE_LABEL[w.stage]} @ ${st.percent}%`, hsnSac: l.hsnSac, unit: l.unit,
-      milestone: w.stage, milestonePercent: st.percent, qty: w.qty, rate: st.rate, discountPct: l.discountPct, gstRate: l.gstRate, sortOrder: i,
-    };
+    const row = (qty: number, rate: number, tag: string) => ({
+      orderItemId: l.orderItemId, itemId: l.itemId, description: `${l.description} — ${STAGE_LABEL[w.stage]} @ ${st.percent}%${tag}`, hsnSac: l.hsnSac, unit: l.unit,
+      milestone: w.stage, milestonePercent: st.percent, qty, rate, discountPct: l.discountPct, gstRate: l.gstRate, sortOrder: n++,
+    });
+    // a revised stage rate that applies only beyond what was delivered before the revision: the quantity up to it stays at the old rate
+    if (st.rateFromQty != null && Math.abs(st.rate - st.baseRate) > 1e-9) {
+      const old = Math.max(0, Math.min(w.qty, r3(st.rateFromQty - st.billedQty - already)));
+      const neu = r3(w.qty - old);
+      return [...(old > 0 ? [row(old, st.baseRate, ' (old rate)')] : []), ...(neu > 0 ? [row(neu, st.rate, ' (revised rate)')] : [])];
+    }
+    return [row(w.qty, st.rate, '')];
   });
   const { lines: calcs, totals: t0 } = calcTotals(rows, ctx.isInterState);
   const totals = inCurrency(t0, order.currency);

@@ -923,11 +923,11 @@ function SiteGroups({ rows, onSite }: { rows: any[]; onSite: (siteId: string) =>
 
 /** Super Admin: all rates of the order up / down by a % — from the next bill on; bills already raised keep their rates. */
 function ReviseRatesButton({ orderId, number }: { orderId: string; number: string }) {
-  const [f, setF] = useState<{ percent: string; note: string; stages: string[]; undo: boolean } | null>(null);
-  const save = useAction(() => api<{ lines: number }>(`/orders/${orderId}/revise-rates`, { body: { percent: Number(f!.percent), note: f!.note || null, stages: f!.stages.length ? f!.stages : null, undo: f!.undo } }),
+  const [f, setF] = useState<{ percent: string; note: string; stages: string[]; undo: boolean; keepDone: boolean } | null>(null);
+  const save = useAction(() => api<{ lines: number }>(`/orders/${orderId}/revise-rates`, { body: { percent: Number(f!.percent), note: f!.note || null, stages: f!.stages.length ? f!.stages : null, undo: f!.undo, keepDone: f!.keepDone } }),
     { invalidate: [['/orders'], [`/orders/${orderId}`]], onSuccess: (r) => { toast.success(`Rates revised on ${r.lines} line(s) — new bills use them`); setF(null); } });
   return <>
-    <Button onClick={() => setF({ percent: '', note: '', stages: [], undo: false })}>Revise rates %</Button>
+    <Button onClick={() => setF({ percent: '', note: '', stages: [], undo: false, keepDone: true })}>Revise rates %</Button>
     <Modal open={!!f} onClose={() => setF(null)} title={`Revise all rates of ${number}`}
       footer={<><Button onClick={() => setF(null)}>Cancel</Button><Button variant="primary" disabled={!Number(f?.percent)} loading={save.isPending} onClick={() => save.mutate(undefined)}>Revise rates</Button></>}>
       {f && <div className="space-y-3">
@@ -942,6 +942,8 @@ function ReviseRatesButton({ orderId, number }: { orderId: string; number: strin
             <label key={v} className="flex items-center gap-1.5"><input type="checkbox" checked={f.stages.includes(v)} onChange={(e) => setF({ ...f, stages: e.target.checked ? [...f.stages, v] : f.stages.filter((x) => x !== v) })} />{l}</label>))}</div>
           <p className="mt-1 text-xs text-slate-500">{f.stages.length ? 'Only these stages are billed at the new rate; the other stages keep the line rate.' : 'Nothing ticked = every stage.'}</p>
         </div>
+        {f.stages.length > 0 && !f.undo && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={f.keepDone} onChange={(e) => setF({ ...f, keepDone: e.target.checked })} />
+          <span>What is already delivered / installed stays at the old rate — when it is billed later, the bill shows it on its own line at the old rate; only quantity done after today is at the new rate</span></label>}
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.undo} onChange={(e) => setF({ ...f, undo: e.target.checked })} />Take back an earlier revision of this % (rates return to what they were)</label>
       </div>}
     </Modal>

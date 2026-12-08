@@ -256,12 +256,17 @@ function EditRaQuantities({ inv }: { inv: any }) {
   const [open, setOpen] = useState(false);
   type BL = { orderItemId: string; description: string; unit: string; rate: number; stages: { stage: string; percent: number; billedQty: number; billableQty: number; rate?: number }[] };
   const billing = useGet<{ lines: BL[] }>(open ? `/orders/${inv.orderId}/billing` : null);
-  const onBill = useMemo(() => new Map<string, number>(inv.items.filter((l: any) => l.orderItemId && l.milestone).map((l: any) => [`${l.orderItemId}|${l.milestone}`, Number(l.qty)])), [inv.items]);
+  const onBill = useMemo(() => { const m = new Map<string, number>(); for (const l of inv.items) if (l.orderItemId && l.milestone) { const k = `${l.orderItemId}|${l.milestone}`; m.set(k, Math.round(((m.get(k) ?? 0) + Number(l.qty)) * 1000) / 1000); } return m; }, [inv.items]);
   const [q, setQ] = useState<Record<string, number>>({});
   const { user } = useAuth();
   const sa = !!user?.permissions.includes('*');
   const [rt, setRt] = useState<Record<string, number>>({});
-  const rateOnBill = useMemo(() => new Map<string, number>(inv.items.filter((l: any) => l.orderItemId && l.milestone).map((l: any) => [`${l.orderItemId}|${l.milestone}`, Number(l.rate)])), [inv.items]);
+  const rateOnBill = useMemo(() => {
+    // a line split into old / revised rate on this bill has two rates — it is re-priced from the order, not given one rate
+    const m = new Map<string, number[]>();
+    for (const l of inv.items) if (l.orderItemId && l.milestone) { const k = `${l.orderItemId}|${l.milestone}`; m.set(k, [...(m.get(k) ?? []), Number(l.rate)]); }
+    return new Map([...m].filter(([, v]) => v.length === 1).map(([k, v]) => [k, v[0]]));
+  }, [inv.items]);
   const rows = useMemo(() => (billing.data?.lines ?? []).flatMap((l) => l.stages.filter((s) => s.percent > 0).map((s) => {
     const k = `${l.orderItemId}|${s.stage}`;
     const cur = onBill.get(k) ?? 0;

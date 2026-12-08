@@ -246,6 +246,13 @@
       "when": 1796712808560,
       "tag": "0034_order_line_stage_rates",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796713581616,
+      "tag": "0035_order_line_stage_rate_from",
+      "breakpoints": true
     }
   ]
 }

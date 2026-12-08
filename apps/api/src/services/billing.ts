@@ -24,6 +24,9 @@ export type StageStatus = {
   percent: number;
   /** rate this stage is billed at (the line rate, or a stage-specific rate after an escalation) */
   rate: number;
+  /** with a stage rate: up to this cumulative quantity the stage is still billed at the line rate (`baseRate`) */
+  rateFromQty: number | null;
+  baseRate: number;
   /** quantity on which this stage can be billed right now */
   eligibleQty: number;
   billedQty: number;
@@ -98,7 +101,7 @@ export async function orderBillingStatus(tx: DbOrTx, orderId: string) {
         const eligibleQty = eligible(t.stage, it, order.billingBasis);
         const billedQty = b ? Number(b.qty) : 0;
         return {
-          stage: t.stage, percent: t.percent, rate: it.stageRates?.[t.stage] ?? it.rate, eligibleQty, billedQty, billableQty: t.percent > 0 ? r3(Math.max(0, eligibleQty - billedQty)) : 0, billedAmount: b ? Number(b.taxable) : 0,
+          stage: t.stage, percent: t.percent, rate: it.stageRates?.[t.stage] ?? it.rate, baseRate: it.rate, rateFromQty: it.stageRates?.[t.stage] != null ? it.stageRateFromQty?.[t.stage] ?? null : null, eligibleQty, billedQty, billableQty: t.percent > 0 ? r3(Math.max(0, eligibleQty - billedQty)) : 0, billedAmount: b ? Number(b.taxable) : 0,
           openingQty: openingMap.get(key(it.id, t.stage))?.qty ?? 0,
         };
       }),
