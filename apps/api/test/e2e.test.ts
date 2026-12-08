@@ -2607,3 +2607,22 @@ test('RA sheet lines not needed in inventory: "billing only" — the RA bill is 
   const p2 = await ok('admin', 'POST', '/ra-imports/parse', undefined, await make(4));
   assert.deepEqual(p2.orders.find((x: any) => x.id === o.id).billingOnly, ['1.2']);
 });
+
+test('rate revision: +8% on an order from the next bill; earlier bills keep their rates; an unpaid issued RA bill is remade at the new rates', async () => {
+  const o = await ok('admin', 'POST', '/orders', { clientId: ctx.client.id, siteId: ctx.site.id, paymentTerms: [{ stage: 'DELIVERY', percent: 100 }], lines: [{ itemId: ctx.cam.id, description: 'Escalation cam', qty: 20, rate: 1000 }] });
+  await ok('admin', 'PATCH', `/orders/${o.id}`, { billingBasis: 'CERTIFIED' });
+  const line = (await ok('admin', 'GET', `/orders/${o.id}`)).items[0];
+  const ra1 = await ok('accounts', 'POST', '/invoices/running-bill', { orderId: o.id, lines: [{ orderItemId: line.id, stage: 'DELIVERY', qty: 4 }] });
+  await ok('accounts', 'POST', `/invoices/${ra1.id}/issue`, {});
+  const ra2 = await ok('accounts', 'POST', '/invoices/running-bill', { orderId: o.id, lines: [{ orderItemId: line.id, stage: 'DELIVERY', qty: 3 }] });
+  const ra2i = await ok('accounts', 'POST', `/invoices/${ra2.id}/issue`, {});
+  assert.equal((await call('accounts', 'POST', `/orders/${o.id}/revise-rates`, { percent: 8 })).status, 403);
+  await ok('admin', 'POST', `/orders/${o.id}/revise-rates`, { percent: 8, note: 'escalation from RA-2' });
+  assert.equal((await ok('admin', 'GET', `/orders/${o.id}`)).items[0].rate, 1080);
+  assert.equal((await ok('admin', 'GET', `/invoices/${ra1.id}`)).taxable, 4000, 'RA-1 keeps its rate');
+  const rm = await ok('admin', 'POST', `/invoices/${ra2.id}/remake`, { reason: 'Escalation applies from RA-2' });
+  assert.equal((await ok('admin', 'GET', `/invoices/${ra2.id}`)).status, 'CANCELLED');
+  const nd = await ok('admin', 'GET', `/invoices/${rm.draftId}`);
+  assert.equal(nd.taxable, 3 * 1080);
+  assert.equal((await ok('accounts', 'POST', `/invoices/${rm.draftId}/issue`, {})).raBillNo, ra2i.raBillNo, 'keeps its RA number');
+});

@@ -220,6 +220,29 @@ r.put('/invoices/:id/lines', requirePerm('invoices:create'), async (req, res) =>
   res.json(out);
 });
 
+/**
+ * Super Admin: an issued RA bill with no payment is cancelled and made again as a draft with the same quantities at the order's
+ * current rates (e.g. after a rate revision that applies from this bill). Issuing the draft gives it the next invoice number.
+ */
+r.post('/invoices/:id/remake', async (req, res) => {
+  if (!isSuperAdminPerms(req.user.permissions)) throw forbidden('Only the Super Admin can remake an issued bill');
+  const { reason } = z.object({ reason: z.string().trim().min(3, 'Give the reason') }).parse(req.body);
+  const out = await db.transaction(async (tx) => {
+    const inv = await tx.query.invoices.findFirst({ where: eq(invoices.id, req.params.id), with: { items: true } });
+    if (!inv) throw notFound('Invoice');
+    if (inv.type !== 'RUNNING_BILL' || !inv.orderId) throw badRequest('Only a running (RA) bill against an order can be remade');
+    if (!['ISSUED', 'DRAFT'].includes(inv.status)) throw badRequest(`This bill is ${inv.status.toLowerCase().replace('_', ' ')}`);
+    if (Number(inv.amountPaid) > 0) throw badRequest('A payment is recorded against this bill — issue a credit note instead');
+    const lines = inv.items.filter((l) => l.orderItemId && l.milestone).map((l) => ({ orderItemId: l.orderItemId!, stage: l.milestone as MilestoneStage, qty: Number(l.qty) }));
+    if (!lines.length) throw badRequest('This bill has no order lines to bill again');
+    await tx.update(invoices).set({ status: 'CANCELLED', notes: `${inv.notes ? inv.notes + '\n' : ''}Cancelled: ${reason} — remade at the current rates` }).where(eq(invoices.id, inv.id));
+    const nd = await createRunningBill(tx, { orderId: inv.orderId, date: inv.date, proforma: false, lines, notes: [inv.notes?.split('\n')[0], `Remakes ${inv.number} at the current rates (${reason})`].filter(Boolean).join('\n') }, req.user.id);
+    return { cancelled: inv.number, draftId: nd.id, total: nd.total };
+  });
+  audit(req, 'remake', 'invoice', req.params.id, out);
+  res.json(out);
+});
+
 /** Draft → Issued: assigns the final GST-compliant consecutive number. */
 r.post('/invoices/:id/issue', requirePerm('invoices:create'), async (req, res) => {
   const inv = await db.transaction(async (tx) => {

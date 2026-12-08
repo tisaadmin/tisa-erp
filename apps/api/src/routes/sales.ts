@@ -23,7 +23,7 @@ import { postStock } from '../services/stock';
 import { absorbOrders, autoAccessoryLines, mergeOrders, PreviewRollback } from '../services/orderMerge';
 import { costingConfig, costingSummary, isServiceLine, purchaseHistory, serviceItemIds, summaryText } from '../services/quoteCosting';
 import { materialKey, projectMaterialStatus } from '../services/projectStatus';
-import { createSalesOrder, editDraftOrder, editSalesOrder, exportLines, notifyOrderCreated, orderEditSchema, orderSchema } from '../services/orders';
+import { createSalesOrder, editDraftOrder, editSalesOrder, exportLines, notifyOrderCreated, orderEditSchema, orderSchema, recalcOrder } from '../services/orders';
 
 import { enforceRule } from '../services/workflow';
 const r = Router();
@@ -419,6 +419,33 @@ const mayEditDraft = (u: Request['user'], o: { createdById: string | null }) => 
  * Super Admin: set each line's delivered quantity back to what the ERP's own dispatched challans carried
  * (e.g. 0 after an RA-sheet import raised it to the client-certified figures). No stock moves.
  */
+/**
+ * Super Admin: revise all rates of an order by a percentage (e.g. an escalation agreed with the client from a certain RA bill).
+ * Bills already raised keep their own rates and amounts; only bills made from now on use the new rates.
+ */
+r.post('/orders/:id/revise-rates', async (req, res) => {
+  if (!isSuperAdminPerms(req.user.permissions)) throw forbidden('Only the Super Admin can revise the rates of an order');
+  const { percent, note } = z.object({ percent: z.coerce.number().min(-50).max(100).refine((n) => n !== 0, 'Enter the % change'), note: z.string().trim().max(300).nullish() }).parse(req.body);
+  const out = await db.transaction(async (tx) => {
+    const o = await tx.query.salesOrders.findFirst({ where: eq(salesOrders.id, req.params.id), with: { items: true } });
+    if (!o) throw notFound('Order');
+    if (['CANCELLED', 'MERGED', 'CLOSED'].includes(o.status)) throw badRequest(`${o.number} is ${o.status.toLowerCase()}`);
+    const changed: { line: string; from: number; to: number }[] = [];
+    for (const it of o.items) {
+      const to = Math.round(Number(it.rate) * (1 + percent / 100) * 100) / 100;
+      if (Math.abs(to - Number(it.rate)) < 1e-9) continue;
+      await tx.update(salesOrderItems).set({ rate: to }).where(eq(salesOrderItems.id, it.id));
+      changed.push({ line: it.id, from: Number(it.rate), to });
+    }
+    await recalcOrder(tx, o.id);
+    const line = `Rates revised ${percent > 0 ? '+' : ''}${percent}% on ${new Date().toLocaleDateString('en-IN')}${note ? ` — ${note}` : ''}; bills raised before keep their rates.`;
+    await tx.update(salesOrders).set({ notes: o.notes ? `${o.notes}\n${line}` : line }).where(eq(salesOrders.id, o.id));
+    return { number: o.number, lines: changed.length };
+  });
+  audit(req, 'revise_rates', 'order', req.params.id, { percent, note, lines: out.lines });
+  res.json(out);
+});
+
 r.post('/orders/:id/reset-delivered', async (req, res) => {
   if (!isSuperAdminPerms(req.user.permissions)) throw forbidden('Only the Super Admin can reset delivered quantities');
   const out = await db.transaction(async (tx) => {

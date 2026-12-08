@@ -119,7 +119,7 @@ export function InvoiceEditor() {
 export function InvoiceDetail() {
   const { id } = useParams();
   const nav = useNavigate();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const { data: inv } = useGet<any>(`/invoices/${id}`);
   const [pay, setPay] = useState<{ amount: number; tdsAmount: number; mode: string; reference: string; date: string } | null>(null);
   const [mail, setMail] = useState<{ to: string; message: string } | null>(null);
@@ -142,6 +142,7 @@ export function InvoiceDetail() {
           {inv.status === 'DRAFT' && can('invoices:edit') && <Button variant="danger" loading={del.isPending} onClick={() => confirm('Delete this draft?') && del.mutate(undefined)}>Delete draft</Button>}
           {inv.status === 'DRAFT' && can('invoices:create') && <Button variant="primary" loading={issue.isPending} onClick={() => issue.mutate(undefined)}>Issue invoice</Button>}
           {['ISSUED', 'PARTIALLY_PAID'].includes(inv.status) && can('payments:create') && <Button variant="success" onClick={() => setPay({ amount: balance, tdsAmount: 0, mode: 'NEFT', reference: '', date: toInputDate(new Date()) })}>Record payment</Button>}
+          {inv.status === 'ISSUED' && !inv.amountPaid && inv.type === 'RUNNING_BILL' && inv.orderId && !!user?.permissions.includes('*') && <RemakeBill inv={inv} />}
           {inv.status === 'ISSUED' && !inv.amountPaid && can('invoices:cancel') && <Button variant="danger" onClick={() => setCancel('')}>Cancel</Button>}
         </>} />
       {inv.status === 'DRAFT' && <div className="rounded-md bg-amber-50 px-4 py-2 text-sm text-amber-800">Draft — the GST invoice number is assigned when you issue it, so numbering stays consecutive.</div>}
@@ -292,4 +293,20 @@ function DraftDate({ inv }: { inv: any }) {
   const [v, setV] = useState(toInputDate(new Date(inv.date)));
   const save = useAction((date: string) => api(`/invoices/${inv.id}/date`, { method: 'PATCH', body: { date } }), { success: 'Bill date changed', invalidate: [['/invoices']] });
   return <Input type="date" className="w-40 py-1" value={v} onChange={(e) => { setV(e.target.value); if (e.target.value) save.mutate(e.target.value); }} />;
+}
+
+/** Super Admin: cancel this issued (unpaid) RA bill and make it again as a draft — same quantities, the order's current rates. */
+function RemakeBill({ inv }: { inv: any }) {
+  const nav = useNavigate();
+  const [reason, setReason] = useState<string | null>(null);
+  const go = useAction(() => api<{ draftId: string }>(`/invoices/${inv.id}/remake`, { body: { reason } }),
+    { success: 'Cancelled and made again as a draft at the current rates', invalidate: [['/invoices'], ['/orders']], onSuccess: (r) => { setReason(null); nav(`/invoices/${r.draftId}`); } });
+  return <>
+    <Button onClick={() => setReason('Rates revised')}>Remake at current rates</Button>
+    <Modal open={reason !== null} onClose={() => setReason(null)} title={`Remake ${inv.number} at the current rates`}
+      footer={<><Button onClick={() => setReason(null)}>Back</Button><Button variant="primary" disabled={(reason ?? '').trim().length < 3} loading={go.isPending} onClick={() => go.mutate(undefined)}>Cancel & remake</Button></>}>
+      <p className="mb-3 text-sm text-slate-600">{inv.number} is cancelled and a draft RA bill is made with the same quantities at the order's current rates. Issue the draft to give it its invoice number; it keeps RA-{inv.raBillNo ?? '?'}.</p>
+      <Field label="Reason"><Input value={reason ?? ''} onChange={(e) => setReason(e.target.value)} /></Field>
+    </Modal>
+  </>;
 }

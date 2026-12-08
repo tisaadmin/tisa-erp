@@ -466,6 +466,7 @@ export function OrderDetail() {
           {!draft && can('challans:create') && <Link to={`/challans/new?orderId=${o.id}`}><Button icon={<Truck className="size-4" />}>Delivery challan</Button></Link>}
           {!draft && can('purchase_orders:create') && <Link to={`/purchase-orders/new?salesOrderId=${o.id}`}><Button>Raise PO</Button></Link>}
           {!draft && !!user?.permissions.includes('*') && !['CANCELLED', 'MERGED'].includes(o.status) && <Link to={`/orders/${o.id}/edit`}><Button>Edit (Super Admin)</Button></Link>}
+          {!draft && superAdmin && !['CANCELLED', 'MERGED', 'CLOSED'].includes(o.status) && <ReviseRatesButton orderId={o.id} number={o.number} />}
           {!draft && !!user?.permissions.includes('*') && !['CANCELLED', 'MERGED'].includes(o.status) && <Button loading={resetDelivered.isPending} onClick={() => confirm(`Reset delivered quantities on ${o.number} to what the ERP's own delivery challans carried (0 where none)? Use this after an RA bill import. Stock is not changed.`) && resetDelivered.mutate(undefined)}>Reset delivered qty</Button>}
           {!draft && can('invoices:create') && <Button variant="primary" icon={<Receipt className="size-4" />} onClick={() => setRa({})}>Running bill</Button>}
           {can('orders:edit') && !['MERGED', 'CLOSED', 'CANCELLED'].includes(o.status) && <MergeOrdersButton orderId={o.id} number={o.number} />}
@@ -918,4 +919,24 @@ function SiteGroups({ rows, onSite }: { rows: any[]; onSite: (siteId: string) =>
       ))}
     </div>
   );
+}
+
+/** Super Admin: all rates of the order up / down by a % — from the next bill on; bills already raised keep their rates. */
+function ReviseRatesButton({ orderId, number }: { orderId: string; number: string }) {
+  const [f, setF] = useState<{ percent: string; note: string } | null>(null);
+  const save = useAction(() => api<{ lines: number }>(`/orders/${orderId}/revise-rates`, { body: { percent: Number(f!.percent), note: f!.note || null } }),
+    { invalidate: [['/orders'], [`/orders/${orderId}`]], onSuccess: (r) => { toast.success(`Rates revised on ${r.lines} line(s) — new bills use them`); setF(null); } });
+  return <>
+    <Button onClick={() => setF({ percent: '', note: '' })}>Revise rates %</Button>
+    <Modal open={!!f} onClose={() => setF(null)} title={`Revise all rates of ${number}`}
+      footer={<><Button onClick={() => setF(null)}>Cancel</Button><Button variant="primary" disabled={!Number(f?.percent)} loading={save.isPending} onClick={() => save.mutate(undefined)}>Revise rates</Button></>}>
+      {f && <div className="space-y-3">
+        <p className="text-sm text-slate-600">Every line's rate changes by this %. Bills already issued keep their rates and amounts; the next running bill uses the new rates. To bring an issued bill that is not paid onto the new rates, open it and use “Remake at current rates”.</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Change %" hint="e.g. 8 for +8%, -5 for −5%"><Input type="number" step="any" value={f.percent} onChange={(e) => setF({ ...f, percent: e.target.value })} /></Field>
+          <Field label="Note"><Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="e.g. escalation from RA-5" /></Field>
+        </div>
+      </div>}
+    </Modal>
+  </>;
 }
