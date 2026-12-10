@@ -2676,3 +2676,25 @@ test('rate revision: +8% on an order from the next bill; earlier bills keep thei
   await ok('admin', 'PUT', `/invoices/${b2.id}/lines`, { lines: [{ orderItemId: l2.id, stage: 'DELIVERY', qty: 10, rate: 139.37 }, { orderItemId: l2.id, stage: 'INSTALLATION', qty: 10 }] });
   assert.equal((await ok('accounts', 'GET', `/invoices/${b2.id}`)).taxable, Math.round((10 * 139.37 * 0.6 + 10 * 139.37 * 0.4) * 100) / 100);
 });
+
+test('approved / sent PO sent back to the person who made it for changes (remarks), edited and approved again — not once goods are received', async () => {
+  await ok('admin', 'PUT', '/settings/workflow', { poRequiresAccessories: false });
+  const vendor = (await ok('stores', 'GET', '/vendors')).data[0];
+  const o = await ok('admin', 'POST', '/orders', { clientId: ctx.client.id, siteId: ctx.site.id, paymentTerms: [{ stage: 'DELIVERY', percent: 100 }], lines: [{ itemId: ctx.cam.id, qty: 10, rate: 1000 }] });
+  const po = await ok('stores', 'POST', '/purchase-orders', { vendorId: vendor.id, salesOrderId: o.id, lines: [{ itemId: ctx.cam.id, qty: 4, rate: 500 }], submit: true });
+  if (po.status === 'PENDING_APPROVAL') await ok('director', 'POST', `/purchase-orders/${po.id}/approve`, {});
+  await ok('stores', 'POST', `/purchase-orders/${po.id}/send`, {});
+  assert.equal((await call('stores', 'POST', `/purchase-orders/${po.id}/amend`, { comment: 'x' })).status, 400, 'needs approval rights');
+  assert.equal((await call('director', 'POST', `/purchase-orders/${po.id}/amend`, {})).status, 400, 'remarks required');
+  await ok('director', 'POST', `/purchase-orders/${po.id}/amend`, { comment: 'New rates from the vendor' });
+  let p = await ok('stores', 'GET', `/purchase-orders/${po.id}`);
+  assert.equal(p.status, 'DRAFT'); assert.equal(p.returnNote, 'New rates from the vendor'); assert.equal(p.number, po.number);
+  await ok('stores', 'PUT', `/purchase-orders/${po.id}`, { vendorId: vendor.id, salesOrderId: o.id, lines: [{ itemId: ctx.cam.id, qty: 5, rate: 550 }] });
+  await ok('stores', 'POST', `/purchase-orders/${po.id}/submit`, {});
+  p = await ok('stores', 'GET', `/purchase-orders/${po.id}`);
+  assert.equal(p.returnNote, null); assert.equal(p.taxable, 5 * 550);
+  if (p.status === 'PENDING_APPROVAL') await ok('director', 'POST', `/purchase-orders/${po.id}/approve`, {});
+  const full = await ok('stores', 'GET', `/purchase-orders/${po.id}`);
+  await ok('stores', 'POST', '/grns', { poId: po.id, lines: [{ poItemId: full.items[0].id, receivedQty: 1, rejectedQty: 0 }] });
+  assert.equal((await call('director', 'POST', `/purchase-orders/${po.id}/amend`, { comment: 'again' })).status, 400, 'goods received: new PO instead');
+});

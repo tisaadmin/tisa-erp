@@ -185,8 +185,8 @@ export function PoEditor() {
 const PO_ACTIONS: Record<string, { a: string; label: string; perm: string; variant?: any }[]> = {
   DRAFT: [{ a: 'submit', label: 'Submit for approval', perm: 'purchase_orders:edit' }, { a: 'approve', label: 'Approve', perm: 'purchase_orders:approve', variant: 'success' }, { a: 'cancel', label: 'Cancel', perm: 'purchase_orders:edit', variant: 'danger' }],
   PENDING_APPROVAL: [{ a: 'approve', label: 'Approve', perm: 'purchase_orders:approve', variant: 'success' }, { a: 'reject', label: 'Send back', perm: 'purchase_orders:approve' }],
-  APPROVED: [{ a: 'send', label: 'Mark sent to vendor', perm: 'purchase_orders:edit', variant: 'primary' }, { a: 'cancel', label: 'Cancel', perm: 'purchase_orders:edit', variant: 'danger' }],
-  SENT: [{ a: 'close', label: 'Close', perm: 'purchase_orders:edit' }],
+  APPROVED: [{ a: 'send', label: 'Mark sent to vendor', perm: 'purchase_orders:edit', variant: 'primary' }, { a: 'amend', label: 'Send back for changes', perm: 'purchase_orders:approve' }, { a: 'cancel', label: 'Cancel', perm: 'purchase_orders:edit', variant: 'danger' }],
+  SENT: [{ a: 'amend', label: 'Send back for changes', perm: 'purchase_orders:approve' }, { a: 'close', label: 'Close', perm: 'purchase_orders:edit' }],
   PARTIALLY_RECEIVED: [{ a: 'close', label: 'Short-close', perm: 'purchase_orders:edit' }],
 };
 
@@ -199,7 +199,8 @@ export function PoDetail() {
   const [grn, setGrn] = useState<{ vendorInvoiceNo: string; vendorInvoiceDate: string; notes: string; overQtyReason: string; lines: Record<string, { received: number; rejected: number; serialNos: string }> } | null>(null);
   const loc = useLocation();
   const [smallAlert, setSmallAlert] = useState<any>((loc.state as any)?.smallPoAlert ?? null);
-  const act = useAction((a: string) => api(`/purchase-orders/${id}/${a}`, { body: {} }), { invalidate: [['/purchase-orders']], onSuccess: (r: any) => { toast.success(r.autoApproved && r.status === 'APPROVED' ? 'Approved — under the no-approval limit' : 'Updated'); if (r.smallPoAlert) setSmallAlert(r.smallPoAlert); } });
+  const [ask, setAsk] = useState<{ a: string; label: string; comment: string } | null>(null);
+  const act = useAction((a: string) => api(`/purchase-orders/${id}/${a}`, { body: ask && ask.a === a ? { comment: ask.comment } : {} }), { invalidate: [['/purchase-orders']], onSuccess: (r: any) => { toast.success(r.autoApproved && r.status === 'APPROVED' ? 'Approved — under the no-approval limit' : 'Updated'); if (r.smallPoAlert) setSmallAlert(r.smallPoAlert); setAsk(null); } });
   const post = useAction(() => !Object.values(grn!.lines).some((v) => v.received > 0) ? Promise.reject(new Error('Enter the received quantity for at least one item')) : api('/grns', { body: { poId: id, vendorInvoiceNo: grn!.vendorInvoiceNo, vendorInvoiceDate: grn!.vendorInvoiceDate || null, notes: grn!.notes, overQtyReason: grn!.overQtyReason || null,
     lines: Object.entries(grn!.lines).filter(([, v]) => v.received > 0).map(([poItemId, v]) => ({ poItemId, receivedQty: v.received, rejectedQty: v.rejected, serialNos: v.serialNos })) } }),
   { invalidate: [['/purchase-orders'], ['/grns'], ['/items']], onSuccess: (g: any) => { toast.success(g.status === 'PENDING_APPROVAL' ? 'GRN sent to Management for approval — stock moves once approved' : 'GRN posted — stock updated'); nav(`/grns/${g.id}`); } });
@@ -221,9 +222,17 @@ export function PoDetail() {
           {po.status === 'DRAFT' && (can('purchase_orders:edit') || po.createdById === user?.id) && <Link to={`/purchase-orders/${po.id}/edit`}><Button>Edit</Button></Link>}
           {!['DRAFT', 'CANCELLED', 'CLOSED'].includes(po.status) && !!user?.permissions.includes('*') && <Link to={`/purchase-orders/${po.id}/edit`}><Button>Edit (Super Admin)</Button></Link>}
           {po.status === 'CLOSED' && (!!user?.permissions.includes('*') || can('purchase_orders:approve')) && <Button loading={reopen.isPending} onClick={() => confirm(`Reopen ${po.number}? It goes back to sent / part-received / received by what has been received, so goods can be received, billed and the PO corrected.`) && reopen.mutate(undefined)}>Reopen</Button>}
-          {(PO_ACTIONS[po.status] ?? []).filter((x) => can(x.perm) || (po.status === 'DRAFT' && po.createdById === user?.id && (x.a === 'submit' || x.a === 'cancel'))).map((x) => <Button key={x.a} variant={x.variant} loading={act.isPending} onClick={() => act.mutate(x.a)}>{x.label}</Button>)}
+          {(PO_ACTIONS[po.status] ?? []).filter((x) => can(x.perm) || (po.status === 'DRAFT' && po.createdById === user?.id && (x.a === 'submit' || x.a === 'cancel'))).map((x) => <Button key={x.a} variant={x.variant} loading={act.isPending} onClick={() => (x.a === 'reject' || x.a === 'amend' ? setAsk({ a: x.a, label: x.label, comment: '' }) : act.mutate(x.a))}>{x.label}</Button>)}
           {canReceive && <Button variant="primary" icon={<PackageCheck className="size-4" />} onClick={() => setGrn({ vendorInvoiceNo: '', vendorInvoiceDate: '', notes: '', overQtyReason: '', lines: Object.fromEntries(po.items.map((l: any) => [l.id, { received: 0, rejected: 0, serialNos: '' }])) })}>Receive goods (GRN)</Button>}
         </>} />
+      {po.status === 'DRAFT' && po.returnNote && <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"><b>Sent back for changes</b>{po.createdById === user?.id ? ' — make the changes (Edit), then Submit for approval again' : ` — waiting for the person who made it`}<div className="mt-1 whitespace-pre-wrap">“{po.returnNote}”</div></div>}
+      <Modal open={!!ask} onClose={() => setAsk(null)} title={ask?.a === 'amend' ? `Send ${po.number} back for changes` : `Send ${po.number} back`}
+        footer={<><Button onClick={() => setAsk(null)}>Cancel</Button><Button variant="primary" disabled={!ask?.comment.trim()} loading={act.isPending} onClick={() => { act.mutate(ask!.a); }}>{ask?.label}</Button></>}>
+        {ask && <div className="space-y-2">
+          {ask.a === 'amend' && <p className="text-sm text-slate-600">The PO goes back to draft for the person who made it to change rates / items, and then needs approval again. Its number stays. If it was already sent to the vendor, send the vendor the revised PO.</p>}
+          <Field label="What should be changed?" required><Textarea rows={3} value={ask.comment} onChange={(e) => setAsk({ ...ask, comment: e.target.value })} placeholder="e.g. new rates from the vendor; items changed at site" /></Field>
+        </div>}
+      </Modal>
       <Card><KV cols={4} items={[['Date', fmtDate(po.date)], ['Expected', fmtDate(po.expectedDate)], ['Against order', po.salesOrder ? <Link className="text-brand-700" to={`/orders/${po.salesOrder.id}`}>{po.salesOrder.number}</Link> : null], ['Deliver to', po.deliverToSite?.name ?? 'Store'], ['Tax', po.isInterState ? 'IGST' : 'CGST + SGST']]} /></Card>
       <DocLines doc={po} extraCols={[{ label: 'Received', render: (l) => <span className={l.receivedQty >= l.qty ? 'text-emerald-700' : 'text-amber-700'}>{qty(l.receivedQty)}</span> }]} />
       {!!po.grns.length && <Card title="Goods receipts" pad={false}><Table rows={po.grns} to={(g: any) => `/grns/${g.id}`} cols={[{ key: 'number', label: 'GRN' }, { key: 'date', label: 'Date', render: (g: any) => fmtDate(g.date) }, { key: 'status', label: 'Status', render: (g: any) => <Status s={g.status} /> }, { key: 'vendorInvoiceNo', label: 'Vendor invoice', render: (g: any) => g.vendorInvoiceNo ?? '—' }]} />

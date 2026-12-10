@@ -56,7 +56,7 @@ r.get('/approvals/inbox', async (req, res) => {
       sub: p.salesOrder ? `For ${p.salesOrder.number} · ${p.salesOrder.client?.name ?? ''}` : 'No sales order', note: null,
       lines: p.items.slice(0, 8).map((l) => `${l.description} — ${fmtQty(l.qty)} ${l.unit} × ${rs(l.rate)}`), link: `/purchase-orders/${p.id}`,
       approve: { label: 'Approve', path: `/purchase-orders/${p.id}/approve`, body: {} },
-      reject: { label: 'Send back', path: `/purchase-orders/${p.id}/reject`, body: {}, field: 'comment', required: false },
+      reject: { label: 'Send back', path: `/purchase-orders/${p.id}/reject`, body: {}, field: 'comment', required: true },
     });
   })());
 

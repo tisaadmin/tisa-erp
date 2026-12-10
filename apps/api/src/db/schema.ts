@@ -582,6 +582,8 @@ export const purchaseOrders = pgTable('purchase_orders', {
   approvedById: text(),
   /** under the small-PO limit (Settings → Workflow rules): went to the purchase team without approval */
   autoApproved: boolean().notNull().default(false),
+  /** why it was sent back to the person who made it (send back while pending, or recalled after approval for changes) — cleared on resubmit */
+  returnNote: text(),
   /** raised from this requisition (site request) */
   requisitionId: text(),
   createdAt: createdAt(),

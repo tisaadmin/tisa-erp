@@ -306,12 +306,14 @@ const PO_FLOW: Record<string, { to: string[]; perm: string }> = {
   submit: { to: ['PENDING_APPROVAL'], perm: 'purchase_orders:edit' },
   approve: { to: ['APPROVED'], perm: 'purchase_orders:approve' },
   reject: { to: ['DRAFT'], perm: 'purchase_orders:approve' },
+  /** an approved / sent PO back to the person who made it for changes (rates, items) — before anything is received; re-approval needed */
+  amend: { to: ['DRAFT'], perm: 'purchase_orders:approve' },
   send: { to: ['SENT'], perm: 'purchase_orders:edit' },
   close: { to: ['CLOSED'], perm: 'purchase_orders:edit' },
   cancel: { to: ['CANCELLED'], perm: 'purchase_orders:edit' },
 };
 const PO_FROM: Record<string, string[]> = {
-  submit: ['DRAFT'], approve: ['PENDING_APPROVAL', 'DRAFT'], reject: ['PENDING_APPROVAL'], send: ['APPROVED'],
+  submit: ['DRAFT'], approve: ['PENDING_APPROVAL', 'DRAFT'], reject: ['PENDING_APPROVAL'], amend: ['APPROVED', 'SENT'], send: ['APPROVED'],
   close: ['PARTIALLY_RECEIVED', 'SENT', 'APPROVED'], cancel: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT'],
 };
 
@@ -362,15 +364,17 @@ r.post('/purchase-orders/:id/:action', async (req, res) => {
   if (!PO_FROM[action].includes(po.status)) throw badRequest(`Cannot ${action} a PO in ${po.status} state`);
   // a draft made before the rule (no sales order) cannot go ahead without one
   if (['submit', 'approve'].includes(action) && !po.salesOrderId) await enforceRule('poRequiresOrder', req.user, `PO ${po.number} has no sales order — edit it and choose the order form first`);
-  if (action === 'cancel') {
-    const received = await db.$count(goodsReceipts, and(eq(goodsReceipts.poId, po.id), eq(goodsReceipts.status, 'POSTED')));
-    if (received) throw badRequest('Goods already received against this PO — close it instead');
+  if (action === 'cancel' || action === 'amend') {
+    const received = await db.$count(goodsReceipts, and(eq(goodsReceipts.poId, po.id), inArray(goodsReceipts.status, ['POSTED', 'PENDING_APPROVAL'])));
+    if (received) throw badRequest(action === 'amend' ? 'Goods have already been received against this PO — make a new PO for the changes' : 'Goods already received against this PO — close it instead');
   }
-  const sub = action === 'submit' ? await submitState(po.total, req.user) : { status: PO_FLOW[action].to[0], autoApproved: po.autoApproved };
-  const [row] = await db.update(purchaseOrders).set({ ...sub, approvedById: action === 'approve' ? req.user.id : sub.approvedById ?? po.approvedById })
+  if ((action === 'amend' || action === 'reject') && !comment?.trim()) throw badRequest('Write what should be changed — the person who made the PO sees it');
+  const sub = action === 'submit' ? await submitState(po.total, req.user) : action === 'amend' ? { status: 'DRAFT', autoApproved: false } : { status: PO_FLOW[action].to[0], autoApproved: po.autoApproved };
+  const returnNote = action === 'amend' || action === 'reject' ? comment!.trim() : action === 'submit' ? null : po.returnNote;
+  const [row] = await db.update(purchaseOrders).set({ ...sub, returnNote, approvedById: action === 'approve' ? req.user.id : action === 'amend' ? null : sub.approvedById ?? po.approvedById })
     .where(eq(purchaseOrders.id, po.id)).returning();
-  if (action === 'approve' || action === 'reject') {
-    await notifyUsers([po.createdById], { title: `PO ${po.number} ${action === 'approve' ? 'approved' : 'sent back'}`, body: comment ?? undefined, type: 'APPROVAL', link: `/purchase-orders/${po.id}`, entityType: 'PURCHASE_ORDER', entityId: po.id }, req.user.id);
+  if (action === 'approve' || action === 'reject' || action === 'amend') {
+    await notifyUsers([po.createdById], { title: `PO ${po.number} ${action === 'approve' ? 'approved' : action === 'amend' ? `sent back to you for changes by ${req.user.name}` : 'sent back'}`, body: comment ?? undefined, type: 'APPROVAL', link: `/purchase-orders/${po.id}`, entityType: 'PURCHASE_ORDER', entityId: po.id }, req.user.id);
   }
   if (action === 'submit' && row.status === 'PENDING_APPROVAL') {
     await notifyPermission('purchase_orders:approve', { title: `PO ${po.number} awaiting approval`, type: 'APPROVAL', link: `/purchase-orders/${po.id}`, entityType: 'PURCHASE_ORDER', entityId: po.id }, req.user.id);
