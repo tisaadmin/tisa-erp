@@ -171,6 +171,9 @@ export function PoEditor() {
         </div>
         <div className="mt-2 text-xs text-slate-500">Tax: <b>{inter ? 'IGST (inter-state vendor)' : 'CGST + SGST'}</b> · lines with rate 0 take the item's purchase price</div>
       </Card>
+      {d.salesOrderId && <QuotedCosts salesOrderId={d.salesOrderId} lines={d.lines} vendorId={d.vendorId}
+        onUseRates={(m) => setD({ ...d, lines: d.lines.map((l) => (l.itemId && m.has(l.itemId) ? { ...l, rate: m.get(l.itemId)! } : l)) })}
+        onUseVendor={(v) => setD({ ...d, vendorId: v })} />}
       <Card title="Items" actions={hasBalance && !id ? <div className="flex items-center gap-2"><span className="text-xs text-slate-500">Quantities start at 0 — lines left at 0 are not on the PO</span>
           <Button size="sm" onClick={() => setD({ ...d, lines: d.lines.map((l) => (bal(l) != null ? { ...l, qty: bal(l)! } : l)) })}>Fill all balance</Button>
           <Button size="sm" variant="ghost" onClick={() => setD({ ...d, lines: d.lines.map((l) => (bal(l) != null ? { ...l, qty: 0 } : l)) })}>Clear</Button></div> : undefined}>
@@ -234,6 +237,7 @@ export function PoDetail() {
         </div>}
       </Modal>
       <Card><KV cols={4} items={[['Date', fmtDate(po.date)], ['Expected', fmtDate(po.expectedDate)], ['Against order', po.salesOrder ? <Link className="text-brand-700" to={`/orders/${po.salesOrder.id}`}>{po.salesOrder.number}</Link> : null], ['Deliver to', po.deliverToSite?.name ?? 'Store'], ['Tax', po.isInterState ? 'IGST' : 'CGST + SGST']]} /></Card>
+      {po.salesOrderId && <QuotedCosts salesOrderId={po.salesOrderId} lines={po.items} vendorId={po.vendorId} />}
       <DocLines doc={po} extraCols={[{ label: 'Received', render: (l) => <span className={l.receivedQty >= l.qty ? 'text-emerald-700' : 'text-amber-700'}>{qty(l.receivedQty)}</span> }]} />
       {!!po.grns.length && <Card title="Goods receipts" pad={false}><Table rows={po.grns} to={(g: any) => `/grns/${g.id}`} cols={[{ key: 'number', label: 'GRN' }, { key: 'date', label: 'Date', render: (g: any) => fmtDate(g.date) }, { key: 'status', label: 'Status', render: (g: any) => <Status s={g.status} /> }, { key: 'vendorInvoiceNo', label: 'Vendor invoice', render: (g: any) => g.vendorInvoiceNo ?? '—' }]} />
         {can('vendor_bills:create') && <p className="px-4 py-2 text-xs text-slate-500">Vendor bills are entered against the GRN — open the GRN and use “Enter vendor bill”.</p>}</Card>}
@@ -332,5 +336,32 @@ export function GrnDetail() {
         <Field label="Reason"><Input value={reject ?? ''} onChange={(e) => setReject(e.target.value)} placeholder="e.g. return the extra quantity to the vendor" /></Field>
       </Modal>
     </div>
+  );
+}
+
+type QuotedCost = { itemId: string; description: string; rate: number; vendorId: string | null; vendor: string | null; quoteId: string; quote: string; fromOrderQuote: boolean };
+/** Purchase rates and vendors from the Design & Estimation quotation of this order — for the person raising / approving the PO. */
+function QuotedCosts({ salesOrderId, lines, vendorId, onUseRates, onUseVendor }: { salesOrderId: string; lines: { itemId?: string | null; rate: number }[]; vendorId: string | null;
+  onUseRates?: (m: Map<string, number>) => void; onUseVendor?: (vendorId: string) => void }) {
+  const q = useGet<QuotedCost[]>('/purchase-orders/quoted-costs', { salesOrderId });
+  const onPo = new Set(lines.map((l) => l.itemId).filter(Boolean));
+  const rows = (q.data ?? []).filter((x) => onPo.has(x.itemId));
+  if (!rows.length) return null;
+  const rateOf = new Map(lines.filter((l) => l.itemId).map((l) => [l.itemId!, Number(l.rate)]));
+  const vendorsQuoted = [...new Set(rows.map((x) => x.vendorId).filter(Boolean))] as string[];
+  return (
+    <Card pad={false} title={<span>Rates from the quotation <span className="ml-1 text-xs font-normal text-slate-500">who quoted what (Design &amp; Estimation)</span></span>}
+      actions={onUseRates && <div className="flex gap-2">
+        {onUseVendor && vendorsQuoted.length === 1 && vendorsQuoted[0] !== vendorId && <Button size="sm" onClick={() => onUseVendor(vendorsQuoted[0])}>Use this vendor</Button>}
+        <Button size="sm" onClick={() => onUseRates(new Map(rows.map((x) => [x.itemId, x.rate])))}>Use these rates</Button></div>}>
+      <table className="tbl text-sm"><thead><tr><th>Item</th><th>Vendor (quoted)</th><th className="text-right">Quoted rate</th><th className="text-right">PO rate</th><th>Quotation</th></tr></thead>
+        <tbody>{rows.map((x) => { const pr = rateOf.get(x.itemId) ?? 0; return <tr key={x.itemId}>
+          <td className="max-w-sm">{x.description}</td>
+          <td className={x.vendorId && vendorId && x.vendorId !== vendorId ? 'text-amber-700' : ''}>{x.vendor ?? '—'}{x.vendorId && vendorId && x.vendorId !== vendorId && <div className="text-[11px]">not this PO's vendor</div>}</td>
+          <td className="num">{inr(x.rate)}</td>
+          <td className={'num ' + (pr > x.rate + 0.005 ? 'text-red-600' : '')}>{pr ? inr(pr) : '—'}{pr > x.rate + 0.005 && <div className="text-[11px]">above the quote</div>}</td>
+          <td><Link className="text-brand-700 hover:underline" to={`/quotations/${x.quoteId}`}>{x.quote}</Link>{!x.fromOrderQuote && <span className="ml-1 text-[11px] text-slate-400">(same site)</span>}</td>
+        </tr>; })}</tbody></table>
+    </Card>
   );
 }

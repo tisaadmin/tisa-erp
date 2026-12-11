@@ -2698,3 +2698,14 @@ test('approved / sent PO sent back to the person who made it for changes (remark
   await ok('stores', 'POST', '/grns', { poId: po.id, lines: [{ poItemId: full.items[0].id, receivedQty: 1, rejectedQty: 0 }] });
   assert.equal((await call('director', 'POST', `/purchase-orders/${po.id}/amend`, { comment: 'again' })).status, 400, 'goods received: new PO instead');
 });
+
+test('PO: the purchase rates and vendors from the order\'s quotation are shown to the person raising the PO', async () => {
+  const vendor = (await ok('stores', 'GET', '/vendors')).data[0];
+  const q = await ok('sales', 'POST', '/quotations', { clientId: ctx.client.id, siteId: ctx.site.id, subject: 'Quoted vendor', lines: [{ itemId: ctx.cam.id, qty: 5, rate: 5000, costRate: 3100, costVendorId: vendor.id, costVendor: vendor.name }] });
+  await ok('admin', 'POST', `/quotations/${q.id}/status`, { status: 'APPROVED' });
+  const conv = await ok('admin', 'POST', `/quotations/${q.id}/convert`, { paymentTerms: [{ stage: 'DELIVERY', percent: 100 }] });
+  const orderId = conv.id ?? conv.orderId;
+  const qc = await ok('stores', 'GET', `/purchase-orders/quoted-costs?salesOrderId=${orderId}`);
+  const c = qc.find((x: any) => x.itemId === ctx.cam.id);
+  assert.equal(c.rate, 3100); assert.equal(c.vendor, vendor.name); assert.equal(c.fromOrderQuote, true);
+});

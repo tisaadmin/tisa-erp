@@ -3,7 +3,7 @@ import { markRequisitionUsed, requisitionForDoc } from '../services/requisitions
 import { and, asc, desc, eq, gte, ilike, inArray, lte, ne, notInArray, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type Tx } from '../db';
-import { accessorySheets, goodsReceiptItems, goodsReceipts, vendorBills, items, purchaseOrderItems, purchaseOrders, requisitions, salesOrders, stockMovements, vendors } from '../db/schema';
+import { accessorySheets, goodsReceiptItems, goodsReceipts, vendorBills, items, purchaseOrderItems, purchaseOrders, quotationItems, quotations, requisitions, salesOrders, stockMovements, vendors } from '../db/schema';
 import { rel, textSearch } from '../lib/search';
 import { audit } from '../lib/audit';
 import { r3 } from '../lib/gst';
@@ -133,6 +133,33 @@ r.get('/purchase-orders/allowed-items', requirePerm('purchase_orders:view'), asy
   const a = await orderPurchasable(orderId, qs(req.query.poId));
   const rules = await workflowRules();
   res.json({ itemIds: a.itemIds, lines: a.lines, restricted: rules.poOnlyOrderItems && !can(req.user, 'purchase_orders:extra_items') });
+});
+
+/**
+ * The purchase rates and vendors Design & Estimation used in the quotation of this order — so the person raising / approving the PO
+ * sees who quoted what. From the order's own quotation, else the latest quotations of the same site.
+ */
+r.get('/purchase-orders/quoted-costs', requirePerm('purchase_orders:view'), async (req, res) => {
+  const orderId = qs(req.query.salesOrderId);
+  if (!orderId) throw badRequest('salesOrderId is required');
+  const o = await db.query.salesOrders.findFirst({ where: eq(salesOrders.id, orderId), columns: { quotationId: true, siteId: true, clientId: true } });
+  if (!o) throw notFound('Order');
+  const own = o.quotationId ? [o.quotationId] : [];
+  const others = o.siteId ? (await db.select({ id: quotations.id }).from(quotations).where(and(eq(quotations.siteId, o.siteId), ne(quotations.status, 'REVISED'))).orderBy(desc(quotations.createdAt)).limit(10)).map((q) => q.id) : [];
+  const ids = [...new Set([...own, ...others])];
+  if (!ids.length) return res.json([]);
+  const rows = await db.select({ itemId: quotationItems.itemId, description: quotationItems.description, costRate: quotationItems.costRate, costVendorId: quotationItems.costVendorId, costVendor: quotationItems.costVendor, quoteId: quotations.id, quote: quotations.number, at: quotations.createdAt })
+    .from(quotationItems).innerJoin(quotations, eq(quotations.id, quotationItems.quotationId))
+    .where(and(inArray(quotationItems.quotationId, ids)));
+  // per item: the order's own quotation first, else the most recent
+  const rank = (q: string) => (own.includes(q) ? 0 : 1);
+  const best = new Map<string, (typeof rows)[number]>();
+  for (const r0 of rows.filter((x) => x.itemId && x.costRate != null && Number(x.costRate) > 0).sort((a, b) => rank(a.quoteId) - rank(b.quoteId) || +new Date(b.at) - +new Date(a.at))) {
+    if (!best.has(r0.itemId!)) best.set(r0.itemId!, r0);
+  }
+  const vids = [...new Set([...best.values()].map((x) => x.costVendorId).filter((x): x is string => !!x))];
+  const vn = vids.length ? new Map((await db.select({ id: vendors.id, name: vendors.name }).from(vendors).where(inArray(vendors.id, vids))).map((v) => [v.id, v.name])) : new Map<string, string>();
+  res.json([...best.values()].map((x) => ({ itemId: x.itemId, description: x.description, rate: Number(x.costRate), vendorId: x.costVendorId, vendor: (x.costVendorId && vn.get(x.costVendorId)) || x.costVendor || null, quoteId: x.quoteId, quote: x.quote, fromOrderQuote: own.includes(x.quoteId) })));
 });
 
 r.get('/purchase-orders/:id', requirePerm('purchase_orders:view'), async (req, res) => {
