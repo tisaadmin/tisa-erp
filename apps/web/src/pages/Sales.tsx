@@ -203,6 +203,7 @@ export function QuotationDetail() {
         ? <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900">Gross profit {q.costingSummary.gpPct}% is below the {q.costingSummary.minGpPct}% target — Management has to approve this quotation before it goes to the client. Use <b>Submit for approval</b>.</div>
         : <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-900">Gross profit {q.costingSummary.gpPct}% meets the {q.costingSummary.minGpPct}% target — no approval needed; send it to the client.</div>)}
       <DocLines doc={q} />
+      <QuoteAccessories q={q} />
       <QuoteCostingCard q={q} />
       {q.paymentTerms && <Card title="Payment schedule"><div className="flex flex-wrap gap-2">{q.paymentTerms.map((t: Term) => <Badge key={t.stage} t="blue">{t.percent}% {STAGE_LABEL[t.stage]}</Badge>)}</div></Card>}
       <Modal open={!!conv} onClose={() => setConv(null)} title="Convert to order form" wide
@@ -949,4 +950,54 @@ function ReviseRatesButton({ orderId, number }: { orderId: string; number: strin
       </div>}
     </Modal>
   </>;
+}
+
+type QAcc = { itemId: string | null; description: string; unit: string; qty: number; rate: number; remarks?: string | null; source?: 'TEMPLATE' | 'MANUAL' };
+/** Accessories & consumables entered with the quotation — internal (never printed / billed); in its costing; the order's approved accessories list on conversion. */
+function QuoteAccessories({ q }: { q: any }) {
+  const { can, user } = useAuth();
+  const sa = !!user?.permissions.includes('*');
+  const editable = can('quotations:edit') && (['DRAFT', 'PENDING_APPROVAL'].includes(q.status) || (sa && q.status !== 'CONVERTED'));
+  const saved: QAcc[] = q.accessories ?? [];
+  const [rows, setRows] = useState<QAcc[] | null>(null);
+  const itemsQ = useItems();
+  const [pick, setPick] = useState<string | null>(null);
+  const save = useAction(() => api(`/quotations/${q.id}/accessories`, { method: 'PUT', body: { lines: rows } }), { success: 'Accessories saved — in the costing', invalidate: [['/quotations']], onSuccess: () => setRows(null) });
+  const fill = async () => {
+    try {
+      const s = await api<QAcc[]>(`/quotations/${q.id}/accessories/suggest`);
+      const cur = rows ?? saved;
+      const have = new Set(cur.map((r) => r.itemId ?? r.description));
+      setRows([...cur, ...s.filter((x) => !have.has(x.itemId ?? x.description))]);
+      if (!s.length) toast('No accessory templates for the items on this quotation — add lines by hand');
+    } catch (e) { toast.error((e as Error).message); }
+  };
+  const list = rows ?? saved;
+  const total = list.reduce((s, r) => s + Number(r.qty) * Number(r.rate || 0), 0);
+  if (!editable && !saved.length) return null;
+  const set = (i: number, p: Partial<QAcc>) => setRows(list.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  return (
+    <Card pad={false} title={<span>Accessories &amp; consumables <span className="ml-1 text-xs font-normal text-slate-500">internal — not printed or billed; becomes the order's approved accessories list</span></span>}
+      actions={editable && <div className="flex gap-2">
+        <Button size="sm" onClick={fill}>Fill from item templates</Button>
+        {rows && <><Button size="sm" variant="ghost" onClick={() => setRows(null)}>Discard</Button><Button size="sm" variant="primary" loading={save.isPending} onClick={() => save.mutate(undefined)}>Save</Button></>}
+      </div>}>
+      {list.length ? <table className="tbl text-sm"><thead><tr><th>Item</th><th className="w-20">Unit</th><th className="w-28 text-right">Qty</th><th className="w-32 text-right">Cost rate</th><th className="text-right">Cost</th>{editable && <th className="w-8" />}</tr></thead>
+        <tbody>{list.map((r, i) => <tr key={i}>
+          <td>{editable ? <Input className="py-1" value={r.description} onChange={(e) => set(i, { description: e.target.value })} /> : r.description}</td>
+          <td>{editable ? <Input className="py-1" value={r.unit} onChange={(e) => set(i, { unit: e.target.value })} /> : r.unit}</td>
+          <td className="num">{editable ? <Input type="number" min={0} step="any" className="py-1 text-right" value={r.qty} onChange={(e) => set(i, { qty: Number(e.target.value) })} /> : qty(r.qty)}</td>
+          <td className="num">{editable ? <Input type="number" min={0} step="any" className="py-1 text-right" value={r.rate} onChange={(e) => set(i, { rate: Number(e.target.value) })} /> : inr(r.rate)}</td>
+          <td className="num">{inr(Number(r.qty) * Number(r.rate || 0))}</td>
+          {editable && <td><button type="button" className="text-slate-400 hover:text-red-600" onClick={() => setRows(list.filter((_, j) => j !== i))} aria-label="Remove">✕</button></td>}
+        </tr>)}</tbody>
+        <tfoot><tr><td colSpan={4} className="text-right font-medium">Accessories cost</td><td className="num font-semibold">{inr(total)}</td>{editable && <td />}</tr></tfoot></table>
+        : <p className="px-4 py-3 text-sm text-slate-500">None yet — fill them from the item templates, or add them from inventory below.</p>}
+      {editable && <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 p-3 text-sm">
+        <div className="w-80"><Combo options={(itemsQ.data?.data ?? []).map((it) => ({ value: it.id, label: it.name, sub: it.sku }))} value={pick} onChange={setPick} placeholder="Add an item from inventory…" /></div>
+        <Button size="sm" disabled={!pick} onClick={() => { const it = itemsQ.data?.data.find((x) => x.id === pick); if (it) setRows([...list, { itemId: it.id, description: it.name, unit: it.unit, qty: 1, rate: Number(it.purchasePrice) || 0, source: 'MANUAL' }]); setPick(null); }}>Add</Button>
+        <Button size="sm" variant="ghost" onClick={() => setRows([...list, { itemId: null, description: '', unit: 'Nos', qty: 1, rate: 0, source: 'MANUAL' }])}>Add a free-text line</Button>
+      </div>}
+    </Card>
+  );
 }

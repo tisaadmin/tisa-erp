@@ -2709,3 +2709,22 @@ test('PO: the purchase rates and vendors from the order\'s quotation are shown t
   const c = qc.find((x: any) => x.itemId === ctx.cam.id);
   assert.equal(c.rate, 3100); assert.equal(c.vendor, vendor.name); assert.equal(c.fromOrderQuote, true);
 });
+
+test('accessories entered with the quotation: in its costing; on conversion the order gets them as its approved accessories list', async () => {
+  const q = await ok('sales', 'POST', '/quotations', { clientId: ctx.client.id, siteId: ctx.site.id, subject: 'Quote with accessories', lines: [{ itemId: ctx.cam.id, qty: 4, rate: 6000, costRate: 3000 }] });
+  const before = (await ok('sales', 'GET', `/quotations/${q.id}`)).costingSummary.totalCost;
+  const sug = await ok('sales', 'GET', `/quotations/${q.id}/accessories/suggest`);
+  assert.ok(Array.isArray(sug));
+  await ok('sales', 'PUT', `/quotations/${q.id}/accessories`, { lines: [...sug, { itemId: null, description: 'Cable ties', unit: 'Pack', qty: 2, rate: 150 }] });
+  const full = await ok('sales', 'GET', `/quotations/${q.id}`);
+  const accCost = full.accessories.reduce((s: number, a: any) => s + a.qty * a.rate, 0);
+  assert.equal(full.costingSummary.accessories, Math.round(accCost * 100) / 100);
+  assert.equal(full.costingSummary.totalCost, Math.round((before + accCost) * 100) / 100, 'accessories in the costing');
+  await ok('admin', 'POST', `/quotations/${q.id}/status`, { status: 'APPROVED' });
+  assert.equal((await call('sales', 'PUT', `/quotations/${q.id}/accessories`, { lines: [] })).status, 400, 'approved: revise to change');
+  const o = await ok('admin', 'POST', `/quotations/${q.id}/convert`, { paymentTerms: [{ stage: 'DELIVERY', percent: 100 }] });
+  const acc = await ok('stores', 'GET', `/orders/${o.id}/accessories`);
+  assert.equal(acc.sheet.status, 'APPROVED'); assert.equal(acc.ready, true, 'POs can be raised straight away');
+  const sheet = await ok('stores', 'GET', `/accessory-sheets/${acc.sheet.id}`);
+  assert.ok(sheet.lines.some((l: any) => l.description === 'Cable ties' && l.qty === 2));
+});

@@ -24,6 +24,7 @@ import { postStock } from '../services/stock';
 import { absorbOrders, autoAccessoryLines, mergeOrders, PreviewRollback } from '../services/orderMerge';
 import { costingConfig, costingSummary, isServiceLine, purchaseHistory, serviceItemIds, summaryText } from '../services/quoteCosting';
 import { materialKey, projectMaterialStatus } from '../services/projectStatus';
+import { accessoryTemplate, sheetFromQuote } from './accessories';
 import { createSalesOrder, editDraftOrder, editSalesOrder, exportLines, notifyOrderCreated, orderEditSchema, orderSchema, recalcOrder } from '../services/orders';
 
 import { enforceRule } from '../services/workflow';
@@ -331,6 +332,30 @@ r.post('/quotations/:id/adjust-prices', requirePerm('quotations:edit'), async (r
 });
 
 /** Accepted quotation → order form. */
+/** Accessories & consumables suggested for this quotation from its items' templates. */
+r.get('/quotations/:id/accessories/suggest', requirePerm('quotations:view'), async (req, res) => {
+  const q = await db.query.quotations.findFirst({ where: eq(quotations.id, req.params.id), with: { items: true } });
+  if (!q) throw notFound('Quotation');
+  res.json((await accessoryTemplate(db, q.items)).map((l) => ({ itemId: l.itemId, description: l.description, unit: l.unit, qty: Number(l.qty), rate: Number(l.rate ?? 0), remarks: l.remarks ?? null, source: 'TEMPLATE' })));
+});
+
+/** Save the quotation's accessories & consumables (internal; part of its costing and its approval). */
+r.put('/quotations/:id/accessories', requirePerm('quotations:edit'), async (req, res) => {
+  const { lines } = z.object({ lines: z.array(z.object({
+    itemId: z.string().nullish(), description: z.string().trim().min(1), unit: z.string().trim().default('Nos'), qty: z.coerce.number().min(0), rate: z.coerce.number().min(0).default(0),
+    remarks: z.string().nullish(), source: z.enum(['TEMPLATE', 'MANUAL']).optional(),
+  })).max(500) }).parse(req.body);
+  const q = await db.query.quotations.findFirst({ where: eq(quotations.id, req.params.id) });
+  if (!q) throw notFound('Quotation');
+  const sa = isSuperAdminPerms(req.user.permissions);
+  if (!['DRAFT', 'PENDING_APPROVAL'].includes(q.status) && !sa) throw badRequest(`The quotation is ${q.status.toLowerCase().replace('_', ' ')} — revise it to change its accessories`);
+  if (q.status === 'CONVERTED') throw badRequest('Converted: change the accessories list on the order');
+  const keep = lines.filter((l) => l.qty > 0).map((l) => ({ itemId: l.itemId ?? null, description: l.description, unit: l.unit || 'Nos', qty: l.qty, rate: l.rate, remarks: l.remarks ?? null, source: l.source ?? 'MANUAL' }));
+  const [row] = await db.update(quotations).set({ accessories: keep.length ? keep : null }).where(eq(quotations.id, q.id)).returning();
+  audit(req, 'accessories', 'quotation', q.id, { lines: keep.length });
+  res.json(row.accessories ?? []);
+});
+
 r.post('/quotations/:id/convert', requirePerm('orders:create'), async (req, res) => {
   const body = z.object({ clientPoNo: opt, clientPoDate: z.coerce.date().nullish(), paymentTerms: termsSchema.nullish(), siteId: opt, isProject: z.boolean().optional() }).parse(req.body ?? {});
   const order = await db.transaction(async (tx) => {
@@ -356,6 +381,8 @@ r.post('/quotations/:id/convert', requirePerm('orders:create'), async (req, res)
     await tx.insert(salesOrderItems).values(q.items.map(({ id: _i, quotationId: _q, ...l }) => ({ ...l, orderId: o.id })));
     await tx.update(quotations).set({ status: 'CONVERTED' }).where(eq(quotations.id, q.id));
     if (q.leadId) await tx.update(leads).set({ status: 'WON' }).where(eq(leads.id, q.leadId));
+    // accessories entered with the quotation: the order's accessories list, approved with the quotation
+    if (q.accessories?.length) await sheetFromQuote(tx, o.id, q.accessories, req.user.id, q.approvedById ?? null);
     return o;
   });
   audit(req, 'convert', 'quotation', req.params.id, { orderId: order.id });

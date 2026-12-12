@@ -8,7 +8,7 @@ import { Router } from 'express';
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type DbOrTx } from '../db';
-import { accessorySheetLines, accessorySheets, approvalLogs, clients, itemAccessories, items, salesOrders, users } from '../db/schema';
+import { accessorySheetLines, accessorySheets, approvalLogs, clients, itemAccessories, items, salesOrders, users, type QuoteAccessory } from '../db/schema';
 import { rel, textSearch } from '../lib/search';
 import { audit } from '../lib/audit';
 import { r2, r3 } from '../lib/gst';
@@ -80,11 +80,16 @@ type NewLine = typeof accessorySheetLines.$inferInsert;
 async function templateLines(tx: DbOrTx, orderId: string): Promise<Omit<NewLine, 'sheetId'>[]> {
   const order = await tx.query.salesOrders.findFirst({ where: eq(salesOrders.id, orderId), with: { items: true } });
   if (!order) throw notFound('Order');
-  const parentIds = [...new Set(order.items.map((l) => l.itemId).filter((x): x is string => !!x))];
+  return accessoryTemplate(tx, order.items);
+}
+
+/** Accessories & consumables from each item's template, for these lines (an order's or a quotation's). */
+export async function accessoryTemplate(tx: DbOrTx, lines: { id: string; itemId: string | null; qty: number; sortOrder: number }[]): Promise<Omit<NewLine, 'sheetId'>[]> {
+  const parentIds = [...new Set(lines.map((l) => l.itemId).filter((x): x is string => !!x))];
   if (!parentIds.length) return [];
   const tpl = await tx.query.itemAccessories.findMany({ where: inArray(itemAccessories.itemId, parentIds), with: { accessory: true }, orderBy: [asc(itemAccessories.sortOrder)] });
   const out: Omit<NewLine, 'sheetId'>[] = [];
-  for (const line of [...order.items].sort((a, b) => a.sortOrder - b.sortOrder)) {
+  for (const line of [...lines].sort((a, b) => a.sortOrder - b.sortOrder)) {
     for (const t of tpl.filter((x) => x.itemId === line.itemId)) {
       const raw = line.qty * t.qtyPer;
       const whole = ['Nos', 'Set', 'Box', 'Roll', 'Pack', 'Job', 'Lot'].includes(t.accessory.unit);
@@ -95,6 +100,15 @@ async function templateLines(tx: DbOrTx, orderId: string): Promise<Omit<NewLine,
     }
   }
   return out;
+}
+
+/** The accessories entered with the quotation become the new order's accessories list — approved, as the quotation was. */
+export async function sheetFromQuote(tx: DbOrTx, orderId: string, lines: QuoteAccessory[], userId: string, approverId: string | null) {
+  if (!lines.length) return null;
+  const [s] = await tx.insert(accessorySheets).values({ number: await nextNumber(tx, 'ACCESSORY'), orderId, preparedById: userId, status: 'APPROVED', approvedById: approverId ?? userId, approvedAt: new Date(), notes: 'From the quotation (entered and approved with it)' }).returning();
+  await saveLines(tx, s.id, lines.map((l) => ({ orderItemId: null, itemId: l.itemId ?? null, description: l.description, unit: l.unit || 'Nos', qty: Number(l.qty), rate: Number(l.rate) || 0, source: l.source ?? 'MANUAL', remarks: l.remarks ?? null })));
+  await logApproval(tx, s.id, 'APPROVED', 'DRAFT', 'APPROVED', approverId ?? userId, 'Approved with the quotation');
+  return s;
 }
 
 async function saveLines(tx: DbOrTx, sheetId: string, lines: Omit<NewLine, 'sheetId'>[]) {

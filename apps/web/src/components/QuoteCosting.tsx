@@ -66,6 +66,7 @@ export function CostingSummaryTable({ s }: { s: Summary & { currency?: string; n
         <tbody>
           <tr className="border-b border-slate-100"><td className="py-1 font-medium">Quotation value (before GST)</td><td className="py-1 text-right font-medium tabular-nums">{fmt(s.value)}</td><td /></tr>
           {row('Material (our purchase rates)', s.material)}
+          {((s as any).accessories ?? 0) > 0 && row('Accessories & consumables', (s as any).accessories)}
           {row('Manpower', s.manpower, `${s.manDays} man-days`)}
           {row('Transport', s.transport)}
           {(s.maintenance ?? 0) > 0 && row('Maintenance for the year', s.maintenance, `${s.maintenanceVisits} visits · ${s.maintenanceManDays} man-days`)}

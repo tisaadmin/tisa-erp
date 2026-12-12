@@ -353,6 +353,8 @@ export const stockMovements = pgTable('stock_movements', {
 
 // ───────────────────────────── Sales cycle ─────────────────────────────
 
+export type QuoteAccessory = { itemId: string | null; description: string; unit: string; qty: number; rate: number; remarks?: string | null; source?: 'TEMPLATE' | 'MANUAL' };
+
 export const quotations = pgTable('quotations', {
   id: id(),
   number: text().notNull().unique(),
@@ -382,6 +384,8 @@ export const quotations = pgTable('quotations', {
   costing: jsonb().$type<QuoteCosting>(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
+  /** accessories & consumables for this job (internal — never printed, not billed); become the order's approved accessories list on conversion */
+  accessories: jsonb().$type<QuoteAccessory[]>(),
 });
 
 export const quotationItems = pgTable('quotation_items', {
