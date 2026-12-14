@@ -16,6 +16,14 @@ export const lineSchema = z.object({
   discountPct: z.coerce.number().min(0).max(100).default(0),
   gstRate: z.coerce.number().min(0).max(40).optional(),
   paymentTerms: z.array(z.object({ stage: z.string(), percent: z.number() })).nullish(),
+  /** client BOQ lines (project quotations / their orders): system, heading, client's Sr. No., supply + installation rates, remarks, floor-wise qty */
+  system: z.string().trim().max(200).nullish(),
+  section: z.string().trim().max(500).nullish(),
+  srNo: z.string().trim().max(40).nullish(),
+  supplyRate: z.coerce.number().min(0).nullish(),
+  installRate: z.coerce.number().min(0).nullish(),
+  remarks: z.string().trim().max(2000).nullish(),
+  breakup: z.record(z.string(), z.coerce.number()).nullish(),
 });
 export type LineIn = z.infer<typeof lineSchema>;
 
@@ -41,6 +49,7 @@ export async function priceLines(tx: DbOrTx, lines: LineIn[], interState: boolea
       gstRate: l.gstRate ?? m?.gstRate ?? 18,
       paymentTerms: l.paymentTerms ?? null,
       sortOrder: i,
+      ...boqFields(l, l.rate ?? m?.[priceField] ?? 0),
     };
   });
   for (const [i, f] of filled.entries()) if (!f.description) throw badRequest(`Line ${i + 1} needs a description or item`);
@@ -48,3 +57,20 @@ export async function priceLines(tx: DbOrTx, lines: LineIn[], interState: boolea
   return { rows: filled.map((f, i) => ({ ...f, taxable: calcs[i].taxable, taxAmount: calcs[i].taxAmount, amount: calcs[i].amount })), totals };
 }
 export type { Totals };
+
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+/**
+ * BOQ fields of a line. With supply / installation rates the line rate is their sum; when the rate was changed on its own
+ * (an edit, a % price change) both parts move in the same proportion.
+ */
+export function boqFields(l: Partial<Pick<LineIn, 'system' | 'section' | 'srNo' | 'supplyRate' | 'installRate' | 'remarks' | 'breakup'>>, rate: number) {
+  let supplyRate: number | null = null, installRate: number | null = null;
+  if (l.supplyRate != null || l.installRate != null) {
+    let s = Number(l.supplyRate ?? 0), i = Number(l.installRate ?? 0);
+    if (Math.abs(s + i - rate) > 0.005) {
+      if (s + i > 0) { s = r2((rate * s) / (s + i)); i = r2(rate - s); } else { s = r2(rate); i = 0; }
+    }
+    supplyRate = s; installRate = i;
+  }
+  return { system: l.system || null, section: l.section || null, srNo: l.srNo || null, supplyRate, installRate, remarks: l.remarks || null, breakup: l.breakup && Object.keys(l.breakup).length ? l.breakup : null };
+}

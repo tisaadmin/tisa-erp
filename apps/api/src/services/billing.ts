@@ -48,6 +48,8 @@ export type OrderLineBilling = {
   itemId: string | null;
   deliveredQty: number;
   installedQty: number;
+  /** client BOQ line with supply and installation rates: billed as "Supply" / "Installation" at those rates */
+  split: boolean;
   stages: StageStatus[];
 };
 
@@ -96,6 +98,7 @@ export async function orderBillingStatus(tx: DbOrTx, orderId: string) {
     return {
       orderItemId: it.id, description: it.description, unit: it.unit, qty: it.qty, rate: it.rate, discountPct: it.discountPct,
       gstRate: it.gstRate, hsnSac: it.hsnSac, itemId: it.itemId, deliveredQty: it.deliveredQty, installedQty: it.installedQty,
+      split: (it.supplyRate != null || it.installRate != null) && !!it.paymentTerms?.length && it.paymentTerms.every((t) => t.stage === 'DELIVERY' || t.stage === 'INSTALLATION'),
       stages: terms.map((t) => {
         const b = billedMap.get(key(it.id, t.stage));
         const eligibleQty = eligible(t.stage, it, order.billingBasis);

@@ -45,13 +45,60 @@ export async function quotationPdf(id: string) {
     : { title: 'To', name: q.lead?.companyName ?? '', lines: [q.lead?.address, q.lead?.city, [q.lead?.contactName, q.lead?.phone].filter(Boolean).join(' · '), q.lead?.email] };
   const parties = [to];
   if (q.site) parties.push({ title: 'Site', name: q.site.name, lines: partyLines(q.site) });
+  const boq = boqLayout(q);
   const doc = renderCommercialDoc(company, {
     title: 'QUOTATION',
     meta: [['Quotation No', q.number], ['Date', fmtDate(q.date)], ['Valid until', fmtDate(q.validUntil)], ['Place of supply', placeLabel(q.placeOfSupply, q.currency)], ...curMeta(q.currency, null)],
-    parties, subject: q.subject, columns: lineCols(!!q.igst), rows: toRows(q.items), totals: q, currency: q.currency,
-    paymentSchedule: q.paymentTerms ?? undefined, terms: q.terms, notes: q.notes, showBank: false,
+    parties, subject: q.subject, columns: boq?.columns ?? lineCols(!!q.igst), rows: boq?.rows ?? toRows(q.items), totals: q, currency: q.currency,
+    summaryTable: boq?.summary, paymentSchedule: q.paymentTerms ?? undefined, terms: q.terms, notes: q.notes, showBank: false,
   });
   return { doc, filename: fname(q.number) };
+}
+
+type BoqItem = L & { system: string | null; section: string | null; srNo: string | null; supplyRate: number | null; installRate: number | null; remarks: string | null };
+/**
+ * A quotation made from client BOQs: lines under their system and heading with the client's Sr. No.; supply and installation
+ * rates in two columns (or one unit rate), and a table of the systems' values before the totals. Null for an ordinary quotation.
+ */
+function boqLayout(q: { items: BoqItem[]; systems: { name: string }[] | null; rateDisplay: string; currency: string }) {
+  const split = q.items.some((l) => l.supplyRate != null || l.installRate != null);
+  if (!q.systems?.length && !split && !q.items.some((l) => l.srNo)) return null;
+  const twoRates = split && q.rateDisplay !== 'COMBINED';
+  const columns: DocColumn[] = twoRates
+    ? [{ key: 'sr', label: 'Sr.', width: 34 }, { key: 'description', label: 'Description', width: 199 }, { key: 'qty', label: 'Qty', width: 42, align: 'right' }, { key: 'unit', label: 'Unit', width: 36 },
+      { key: 'supply', label: 'Supply rate', width: 62, align: 'right', money: true }, { key: 'install', label: 'Inst. rate', width: 58, align: 'right', money: true }, { key: 'amount', label: 'Amount', width: 84, align: 'right', money: true }]
+    : [{ key: 'sr', label: 'Sr.', width: 34 }, { key: 'description', label: 'Description', width: 229 }, { key: 'qty', label: 'Qty', width: 42, align: 'right' }, { key: 'unit', label: 'Unit', width: 36 },
+      { key: 'rate', label: 'Unit rate', width: 76, align: 'right', money: true }, { key: 'amount', label: 'Amount', width: 98, align: 'right', money: true }];
+  const rows: Record<string, string | number | null | undefined>[] = [];
+  const multi = (q.systems?.length ?? 0) > 1 || new Set(q.items.map((l) => l.system ?? '')).size > 1;
+  let sys: string | null | undefined, sec: string | null | undefined;
+  const bySystem = new Map<string, { supply: number; install: number; total: number }>();
+  q.items.forEach((l, i) => {
+    if (multi && l.system !== sys) { sys = l.system; sec = undefined; rows.push({ __heading: l.system ?? 'Other items', __level: 1 }); }
+    if (l.section && l.section !== sec) { sec = l.section; rows.push({ __heading: l.section, __level: 2 }); }
+    const s = Number(l.supplyRate ?? 0), ins = Number(l.installRate ?? 0);
+    rows.push({
+      sr: l.srNo ?? i + 1, description: [printedDescription(l), l.remarks].filter(Boolean).join('\n') + (l.discountPct ? ` (disc. ${l.discountPct}%)` : ''),
+      qty: Number(l.qty) === 0 ? (Number(l.rate) ? 'Rate only' : 'Incl.') : l.qty, unit: l.unit,
+      supply: l.supplyRate != null || l.installRate != null ? s : l.rate, install: l.supplyRate != null || l.installRate != null ? ins : null,
+      rate: l.rate, amount: Number(l.qty) === 0 ? '—' : Number(l.rate) === 0 ? 'Included' : l.taxable,
+    });
+    const k = l.system ?? 'Other items';
+    const t = bySystem.get(k) ?? { supply: 0, install: 0, total: 0 };
+    const share = Number(l.rate) ? Number(l.taxable) / Number(l.rate) : 0; // quantity after discount
+    if (l.supplyRate != null || l.installRate != null) { t.supply += share * s; t.install += share * ins; } else t.supply += Number(l.taxable);
+    t.total += Number(l.taxable);
+    bySystem.set(k, t);
+  });
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const summary = multi || split ? {
+    title: multi ? 'Summary of systems' : 'Summary',
+    columns: (twoRates ? [{ key: 'name', label: 'System', width: 275 }, { key: 'supply', label: 'Supply', width: 80, align: 'right', money: true }, { key: 'install', label: 'Installation', width: 80, align: 'right', money: true }, { key: 'total', label: 'Total', width: 80, align: 'right', money: true }]
+      : [{ key: 'name', label: 'System', width: 415 }, { key: 'total', label: 'Total', width: 100, align: 'right', money: true }]) as DocColumn[],
+    rows: [...[...bySystem.entries()].map(([name, t]) => ({ name, supply: r2(t.supply), install: r2(t.install), total: r2(t.total) })),
+      ...(bySystem.size > 1 ? [{ name: 'Total (before GST)', supply: r2([...bySystem.values()].reduce((a, t) => a + t.supply, 0)), install: r2([...bySystem.values()].reduce((a, t) => a + t.install, 0)), total: r2([...bySystem.values()].reduce((a, t) => a + t.total, 0)), __bold: 1 }] : [])],
+  } : undefined;
+  return { columns, rows, summary };
 }
 
 /** an export: the place of supply is outside India */
@@ -121,10 +168,12 @@ export async function invoicePdf(id: string) {
       { key: 'taxable', label: 'Taxable', width: 110, align: 'right', money: true },
     ]
     : lineCols(inv.isInterState);
+  // client BOQ lines are billed as "— Supply" / "— Installation" at their own rates
+  const SPLIT = / — (Supply|Installation)( \((old|revised) rate\))?$/;
   const rows = inv.items.map((l, i) => ({
-    sr: i + 1, description: l.useAltDescription && l.altDescription ? l.altDescription : l.milestone ? l.description.replace(/ — [^—]+ @ [\d.]+%$/, '') : l.description, hsnSac: l.hsnSac, qty: l.qty, unit: l.unit,
+    sr: i + 1, description: l.useAltDescription && l.altDescription ? l.altDescription : l.milestone ? l.description.replace(/ — [^—]+ @ [\d.]+%$/, '').replace(SPLIT, '$2') : l.description, hsnSac: l.hsnSac, qty: l.qty, unit: l.unit,
     rate: l.rate, gst: `${l.gstRate}`, taxable: l.taxable,
-    stage: l.milestone ? `${STAGE_LABEL[l.milestone] ?? l.milestone} ${l.milestonePercent}%` : '',
+    stage: l.milestone ? (SPLIT.test(l.description) ? l.description.match(SPLIT)![1] : `${STAGE_LABEL[l.milestone] ?? l.milestone} ${l.milestonePercent}%`) : '',
   }));
   const doc = renderCommercialDoc(company, {
     title,

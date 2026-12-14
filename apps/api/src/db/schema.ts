@@ -355,6 +355,10 @@ export const stockMovements = pgTable('stock_movements', {
 
 export type QuoteAccessory = { itemId: string | null; description: string; unit: string; qty: number; rate: number; remarks?: string | null; source?: 'TEMPLATE' | 'MANUAL' };
 
+/** A system on a project quotation — one client BOQ sheet (Cable trays, IT, CCTV …) with the totals the client's sheet shows. */
+export type QuoteSystem = { name: string; fileName?: string | null; sheet?: string | null; documentNo?: string | null; docDate?: string | null;
+  client?: { supply: number | null; install: number | null; total: number | null } | null; importedAt: string; importedBy?: string | null };
+
 export const quotations = pgTable('quotations', {
   id: id(),
   number: text().notNull().unique(),
@@ -386,12 +390,24 @@ export const quotations = pgTable('quotations', {
   updatedAt: updatedAt(),
   /** accessories & consumables for this job (internal — never printed, not billed); become the order's approved accessories list on conversion */
   accessories: jsonb().$type<QuoteAccessory[]>(),
+  /** project quotation: the systems (client BOQs) it is made of, in order; null = an ordinary quotation */
+  systems: jsonb().$type<QuoteSystem[]>(),
+  /** printing lines that have supply and installation rates: SPLIT = both columns, COMBINED = one unit rate */
+  rateDisplay: text().notNull().default('SPLIT'),
 });
 
 export const quotationItems = pgTable('quotation_items', {
   id: id(),
   quotationId: text().notNull().references(() => quotations.id, { onDelete: 'cascade' }),
   ...lineCols(),
+  /** client BOQ lines: the system (BOQ sheet), its heading, the client's Sr. No., supply + installation rates (rate = their sum), remarks, floor-wise quantities */
+  system: text(),
+  section: text(),
+  srNo: text(),
+  supplyRate: money(),
+  installRate: money(),
+  remarks: text(),
+  breakup: jsonb().$type<Record<string, number>>(),
   /** internal costing (never printed): our purchase rate and who quoted it */
   costRate: money(),
   costVendorId: text(),
@@ -470,6 +486,13 @@ export const salesOrderItems = pgTable('sales_order_items', {
   id: id(),
   orderId: text().notNull().references(() => salesOrders.id, { onDelete: 'cascade' }),
   ...lineCols(),
+  /** client BOQ lines: the system (BOQ sheet), its heading, the client's Sr. No., supply + installation rates (rate = their sum), remarks, floor-wise quantities */
+  system: text(),
+  section: text(),
+  srNo: text(),
+  supplyRate: money(),
+  installRate: money(),
+  remarks: text(),
   /** Optional per-line override of the order's milestone schedule */
   paymentTerms: jsonb().$type<PaymentTerm[]>(),
   deliveredQty: qty().notNull().default(0),

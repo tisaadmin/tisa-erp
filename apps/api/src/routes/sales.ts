@@ -12,14 +12,14 @@ import { audit } from '../lib/audit';
 import { notifyPermission, notifyUsers } from '../lib/notify';
 import { badRequest, forbidden, notFound, pageParams } from '../lib/http';
 import { calcTotals, CURRENCIES, inCurrency, r3 } from '../lib/gst';
-import { nextNumber } from '../lib/numbering';
+import { nextCode, nextNumber } from '../lib/numbering';
 import { pdfToBuffer } from '../lib/pdf';
 import { can, requirePerm, type AuthUser } from '../middleware/auth';
 import { orderBillingStatus, STAGES, validateTerms } from '../services/billing';
 import type { MilestoneStage } from '../db/schema';
 import { getCompany, resolvePlaceOfSupply } from '../services/company';
 import { challanPdf, orderPdf, quotationPdf } from '../services/documents';
-import { lineSchema, priceLines } from '../services/lines';
+import { boqFields, lineSchema, priceLines } from '../services/lines';
 import { postStock } from '../services/stock';
 import { absorbOrders, autoAccessoryLines, mergeOrders, PreviewRollback } from '../services/orderMerge';
 import { costingConfig, costingSummary, isServiceLine, purchaseHistory, serviceItemIds, summaryText } from '../services/quoteCosting';
@@ -263,7 +263,7 @@ r.post('/quotations/:id/status', requirePerm('quotations:edit'), async (req, res
 });
 
 /** A copy of the quotation as the next revision (R1, R2 …) in DRAFT; the original is marked REVISED. */
-async function reviseQuote(tx: Tx, id: string, userId: string) {
+export async function reviseQuote(tx: Tx, id: string, userId: string) {
   const q = await tx.query.quotations.findFirst({ where: eq(quotations.id, id), with: { items: true } });
   if (!q) throw notFound('Quotation');
   if (q.status === 'CONVERTED') throw badRequest('Already converted to an order');
@@ -323,7 +323,10 @@ r.post('/quotations/:id/adjust-prices', requirePerm('quotations:edit'), async (r
     const target = willRevise ? await reviseQuote(tx, q0.id, req.user.id) : q0;
     const its = await tx.query.quotationItems.findMany({ where: eq(quotationItems.quotationId, target.id), orderBy: [quotationItems.sortOrder] });
     const p = priced(its);
-    for (const l of p.lines) await tx.update(quotationItems).set({ rate: l.rate, taxable: l.taxable, taxAmount: l.taxAmount, amount: l.amount }).where(eq(quotationItems.id, l.id));
+    for (const l of p.lines) {
+      const { supplyRate, installRate } = boqFields(l, l.rate);
+      await tx.update(quotationItems).set({ rate: l.rate, supplyRate, installRate, taxable: l.taxable, taxAmount: l.taxAmount, amount: l.amount }).where(eq(quotationItems.id, l.id));
+    }
     const [nq] = await tx.update(quotations).set({ ...p.totals, status: target.status === 'APPROVED' ? 'DRAFT' : target.status }).where(eq(quotations.id, target.id)).returning();
     return nq;
   });
@@ -357,7 +360,9 @@ r.put('/quotations/:id/accessories', requirePerm('quotations:edit'), async (req,
 });
 
 r.post('/quotations/:id/convert', requirePerm('orders:create'), async (req, res) => {
-  const body = z.object({ clientPoNo: opt, clientPoDate: z.coerce.date().nullish(), paymentTerms: termsSchema.nullish(), siteId: opt, isProject: z.boolean().optional() }).parse(req.body ?? {});
+  const body = z.object({ clientPoNo: opt, clientPoDate: z.coerce.date().nullish(), paymentTerms: termsSchema.nullish(), siteId: opt, isProject: z.boolean().optional(),
+    /** lines with supply + installation rates: supply billed on delivery and installation on installation, each at its own rate */
+    splitBilling: z.boolean().default(true) }).parse(req.body ?? {});
   const order = await db.transaction(async (tx) => {
     const q = await tx.query.quotations.findFirst({ where: eq(quotations.id, req.params.id), with: { items: true } });
     if (!q) throw notFound('Quotation');
@@ -378,7 +383,12 @@ r.post('/quotations/:id/convert', requirePerm('orders:create'), async (req, res)
       notes: q.notes, subtotal: q.subtotal, discount: q.discount, taxable: q.taxable, cgst: q.cgst, sgst: q.sgst, igst: q.igst,
       roundOff: q.roundOff, total: q.total, createdById: req.user.id, isProject: !!body.isProject, currency: q.currency, exchangeRate: q.exchangeRate,
     }).returning();
-    await tx.insert(salesOrderItems).values(q.items.map(({ id: _i, quotationId: _q, ...l }) => ({ ...l, orderId: o.id })));
+    // the client's Sr. No. identifies the line on later RA bills (with the system when the quotation has several)
+    const multi = new Set(q.items.map((l) => l.system ?? '')).size > 1;
+    await tx.insert(salesOrderItems).values(q.items.map(({ id: _i, quotationId: _q, ...l }) => ({
+      ...l, orderId: o.id, sourceKey: l.srNo ? (multi && l.system ? `${l.system} ${l.srNo}` : l.srNo) : null,
+      paymentTerms: body.splitBilling ? splitTerms(l) : null,
+    })));
     await tx.update(quotations).set({ status: 'CONVERTED' }).where(eq(quotations.id, q.id));
     if (q.leadId) await tx.update(leads).set({ status: 'WON' }).where(eq(leads.id, q.leadId));
     // accessories entered with the quotation: the order's accessories list, approved with the quotation
@@ -389,6 +399,17 @@ r.post('/quotations/:id/convert', requirePerm('orders:create'), async (req, res)
   await notifyOrderCreated(order.id, req.user.id);
   res.status(201).json(order);
 });
+
+/** Supply on delivery and installation on installation, in proportion to the two rates (null = the order's schedule). */
+function splitTerms(l: { supplyRate: number | null; installRate: number | null }) {
+  if (l.supplyRate == null && l.installRate == null) return null;
+  const s = Number(l.supplyRate ?? 0), i = Number(l.installRate ?? 0);
+  if (s + i <= 0) return null;
+  if (!i) return [{ stage: 'DELIVERY' as const, percent: 100 }];
+  if (!s) return [{ stage: 'INSTALLATION' as const, percent: 100 }];
+  const p = (100 * s) / (s + i);
+  return [{ stage: 'DELIVERY' as const, percent: p }, { stage: 'INSTALLATION' as const, percent: 100 - p }];
+}
 
 r.get('/quotations/:id/pdf', requirePerm('quotations:view'), async (req, res) => {
   const { doc, filename } = await quotationPdf(req.params.id);
@@ -674,9 +695,22 @@ r.post('/orders/:id/absorb', requirePerm('orders:edit'), async (req, res) => {
  */
 r.patch('/orders/:id/items/:itemId/item', async (req, res) => {
   if (!can(req.user, 'orders:edit') && !can(req.user, 'invoices:create')) throw forbidden('You may not change this order');
-  const { itemId, billingOnly } = z.object({ itemId: z.string().min(1).optional(), billingOnly: z.boolean().optional() }).parse(req.body);
+  const { itemId: itemId0, billingOnly, newItem } = z.object({ itemId: z.string().min(1).optional(), billingOnly: z.boolean().optional(),
+    /** a new inventory item made from this line (Stores — items:create) and linked to it */
+    newItem: z.object({ name: z.string().trim().min(2, 'Enter the item name'), categoryId: z.string().min(1, 'Choose the system'), type: z.enum(['PRODUCT', 'ACCESSORY', 'SERVICE']).default('PRODUCT'),
+      brand: z.string().trim().nullish(), model: z.string().trim().nullish(), unit: z.string().trim().nullish() }).optional() }).parse(req.body);
   const line = await db.query.salesOrderItems.findFirst({ where: and(eq(salesOrderItems.id, req.params.itemId), eq(salesOrderItems.orderId, req.params.id)) });
   if (!line) throw notFound('Order line');
+  let itemId = itemId0;
+  if (newItem) {
+    if (!can(req.user, 'items:create')) throw forbidden('New inventory items are added by Stores — pick an existing item, or ask Stores to add it');
+    const [it] = await db.insert(items).values({
+      sku: await nextCode(db, 'ITEM', 'IT'), name: newItem.name, type: newItem.type, categoryId: newItem.categoryId, brand: newItem.brand || null, model: newItem.model || null,
+      hsnSac: line.hsnSac || null, unit: newItem.unit || line.unit, gstRate: line.gstRate, salePrice: Number(line.rate), trackStock: newItem.type !== 'SERVICE',
+    }).returning({ id: items.id });
+    audit(req, 'create', 'item', it.id, { fromOrder: req.params.id });
+    itemId = it.id;
+  }
   // "billed as per the RA sheet only": no inventory item for this line (and nothing can be sent against it)
   if (!itemId) {
     if (billingOnly !== true) throw badRequest('Pick the inventory item, or mark the line as billing only');

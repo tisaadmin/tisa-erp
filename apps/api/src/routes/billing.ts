@@ -167,7 +167,11 @@ async function buildRaRows(tx: Tx, d: { orderId: string; lines?: { orderItemId: 
       throw badRequest(`${l.description} — ${STAGE_LABEL[w.stage]}: only ${r3(st.billableQty - already)} ${l.unit} billable (eligible ${st.eligibleQty}, billed ${st.billedQty})`);
     }
     used.set(k, already + w.qty);
-    const row = (qty: number, rate: number, tag: string) => ({
+    // a client BOQ line billed as supply / installation: the stage's own rate at 100% (supply rate = line rate × supply share)
+    const row = (qty: number, rate: number, tag: string) => (l.split ? {
+      orderItemId: l.orderItemId, itemId: l.itemId, description: `${l.description} — ${w.stage === 'DELIVERY' ? 'Supply' : 'Installation'}${tag}`, hsnSac: l.hsnSac, unit: l.unit,
+      milestone: w.stage, milestonePercent: 100, qty, rate: r2((rate * st.percent) / 100), discountPct: l.discountPct, gstRate: l.gstRate, sortOrder: n++,
+    } : {
       orderItemId: l.orderItemId, itemId: l.itemId, description: `${l.description} — ${STAGE_LABEL[w.stage]} @ ${st.percent}%${tag}`, hsnSac: l.hsnSac, unit: l.unit,
       milestone: w.stage, milestonePercent: st.percent, qty, rate, discountPct: l.discountPct, gstRate: l.gstRate, sortOrder: n++,
     });

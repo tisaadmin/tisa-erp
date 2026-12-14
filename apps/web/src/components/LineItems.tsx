@@ -12,7 +12,17 @@ export type Line = { /** existing line (editing) */ id?: string; paymentTerms?: 
   /** quotation costing (internal): our purchase rate and the vendor quoting it */
   costRate?: number | null; costVendorId?: string | null; costVendor?: string | null;
   /** challan / sales invoice: own wording, printed instead of the item when chosen */
-  altDescription?: string | null; useAltDescription?: boolean };
+  altDescription?: string | null; useAltDescription?: boolean;
+  /** client BOQ line: system, heading, client's Sr. No., supply + installation rates (rate = their sum), remarks, floor-wise qty */
+  system?: string | null; section?: string | null; srNo?: string | null; supplyRate?: number | null; installRate?: number | null; remarks?: string | null; breakup?: Record<string, number> | null };
+const isSplit = (l: Line) => l.supplyRate != null || l.installRate != null;
+/** a new rate for a split line: supply and installation move in proportion */
+const withRate = (l: Line, rate: number): Partial<Line> => {
+  if (!isSplit(l)) return { rate };
+  const s = Number(l.supplyRate ?? 0), i = Number(l.installRate ?? 0);
+  const ns = s + i > 0 ? Math.round(((rate * s) / (s + i)) * 100) / 100 : rate;
+  return { rate, supplyRate: ns, installRate: Math.round((rate - ns) * 100) / 100 };
+};
 export type Term = { stage: string; percent: number };
 export const emptyLine = (): Line => ({ itemId: null, description: '', hsnSac: '', unit: 'Nos', qty: 1, rate: 0, discountPct: 0, gstRate: 18 });
 
@@ -99,6 +109,13 @@ export function LineItemsEditor({ lines, onChange, interState, priceField = 'sal
                         set(i, { itemId: it.id, costRate: null, costVendorId: null, costVendor: null, description: `${it.name}${it.brand && !it.name.toLowerCase().includes(it.brand.toLowerCase()) ? ` — ${it.brand}` : ''}${it.model && !it.name.toLowerCase().includes(it.model.toLowerCase()) ? ` ${it.model}` : ''}`, hsnSac: it.hsnSac ?? '', unit: it.unit, rate: it[priceField], gstRate: it.gstRate });
                       }} />
                     {ownDescription && <OwnDescription alt={l.altDescription} use={l.useAltDescription} onChange={(v) => set(i, v)} />}
+                    {(l.srNo || l.system) && <div className="mt-1 text-[11px] text-slate-400">{[l.system, l.srNo && `Sr. ${l.srNo}`, l.section?.slice(0, 60)].filter(Boolean).join(' · ')}</div>}
+                    {isSplit(l) && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                        <span>Supply</span><input type="number" min={0} step="any" className="input h-7 w-24 text-right" value={l.supplyRate ?? 0} onChange={(e) => { const v = Number(e.target.value); set(i, { supplyRate: v, rate: Math.round((v + Number(l.installRate ?? 0)) * 100) / 100 }); }} />
+                        <span>+ Inst.</span><input type="number" min={0} step="any" className="input h-7 w-24 text-right" value={l.installRate ?? 0} onChange={(e) => { const v = Number(e.target.value); set(i, { installRate: v, rate: Math.round((Number(l.supplyRate ?? 0) + v) * 100) / 100 }); }} />
+                      </div>
+                    )}
                   </td>
                   <td><input className="input" value={l.hsnSac ?? ''} onChange={(e) => set(i, { hsnSac: e.target.value })} /></td>
                   <td>
@@ -108,7 +125,7 @@ export function LineItemsEditor({ lines, onChange, interState, priceField = 'sal
                     {l.itemId && limits?.[l.itemId] && <div className={cx('mt-1 text-right text-[11px] leading-tight', (used.get(l.itemId) ?? 0) > limits[l.itemId].remaining ? 'font-medium text-red-600' : 'text-slate-400')}>{limits[l.itemId].remaining} left of {limits[l.itemId].qty}</div>}
                   </td>
                   <td><input className="input" value={l.unit} onChange={(e) => set(i, { unit: e.target.value })} /></td>
-                  <td><input type="number" min={0} step="any" className="input text-right" value={l.rate} onChange={(e) => set(i, { rate: Number(e.target.value) })} /></td>
+                  <td><input type="number" min={0} step="any" className="input text-right" value={l.rate} onChange={(e) => set(i, withRate(l, Number(e.target.value)))} /></td>
                   <td><input type="number" min={0} max={100} step="any" className="input text-right" value={l.discountPct} onChange={(e) => set(i, { discountPct: Number(e.target.value) })} /></td>
                   <td>
                     <select className="input text-right" disabled={fx} title={fx ? 'Export under LUT — 0% GST' : undefined} value={fx ? 0 : l.gstRate} onChange={(e) => set(i, { gstRate: Number(e.target.value) })}>

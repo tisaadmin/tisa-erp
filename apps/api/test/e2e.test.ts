@@ -2728,3 +2728,143 @@ test('accessories entered with the quotation: in its costing; on conversion the 
   const sheet = await ok('stores', 'GET', `/accessory-sheets/${acc.sheet.id}`);
   assert.ok(sheet.lines.some((l: any) => l.description === 'Cable ties' && l.qty === 2));
 });
+
+test('client BOQ → project quotation: systems with supply / installation rates, no inventory; add a system; revised BOQ → R1 with a diff; convert bills supply and installation at their rates', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  type L = [string | number | null, string, number | null, string | null, number | null, number | null];
+  const boq = async (sheets: { name: string; lines: L[] }[], summary = true) => {
+    const wb = new ExcelJS.Workbook();
+    if (summary) wb.addWorksheet('Summary');
+    for (const s of sheets) {
+      const ws = wb.addWorksheet(s.name);
+      ws.addRow(['Bill of Quantities']); ws.addRow(['Project Name : Harbour Data Centre']); ws.addRow(['Date (DD/MM/YY): 16.10.2026']);
+      ws.addRow([null, null, 'Internal', null]);
+      ws.addRow(['Sr. No.', 'Components Description', 'BF', 'GF', 'Total Qty.', 'UoM', 'Supply Rate (INR)', 'Installation Rate (INR)', 'Total Supply (INR)', 'Total Installation (INR)']);
+      let n = ws.rowCount;
+      const first = n + 1;
+      for (const [sr, d, q, u, sR, iR] of s.lines) {
+        const row = ws.addRow([sr, d, q != null ? Math.floor(q / 2) : null, q != null ? q - Math.floor(q / 2) : null, null, u, sR, iR]);
+        n = row.number;
+        if (q != null) { row.getCell(5).value = { formula: `SUM(C${n}:D${n})`, result: q } as any; row.getCell(9).value = { formula: `G${n}*E${n}`, result: q * (sR ?? 0) } as any; row.getCell(10).value = { formula: `H${n}*E${n}`, result: q * (iR ?? 0) } as any; }
+      }
+      const tot = ws.addRow([null, null, null, null, null, null, null, null]);
+      const sup = s.lines.reduce((a, l) => a + (l[2] ?? 0) * (l[4] ?? 0), 0), ins = s.lines.reduce((a, l) => a + (l[2] ?? 0) * (l[5] ?? 0), 0);
+      tot.getCell(9).value = { formula: `SUM(I${first}:I${n})`, result: sup } as any; tot.getCell(10).value = { formula: `SUM(J${first}:J${n})`, result: ins } as any;
+      if (summary) {
+        const sm = wb.getWorksheet('Summary')!;
+        if (sm.rowCount === 0) sm.addRow([null, null, 'Supply', 'Installation', 'Sale']);
+        const r = sm.addRow([null, `${s.name} BOQ`, null, null, null]);
+        r.getCell(3).value = { formula: `'${s.name}'!I${tot.number}`, result: sup } as any; r.getCell(4).value = { formula: `'${s.name}'!J${tot.number}`, result: ins } as any;
+        r.getCell(5).value = { formula: `C${r.number}+D${r.number}`, result: sup + ins } as any;
+      }
+    }
+    if (summary) { const sm = wb.getWorksheet('Summary')!; sm.addRow([]); sm.addRow([null, 'Terms & Conditions']); sm.addRow([1, 'GST Extra as applicable.']); sm.addRow([2, 'Payment Terms: 30% Advance, 70% against supply of material.']); }
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  };
+  const upload = async (buf: Buffer, name: string) => { const fd = new FormData(); fd.append('file', new Blob([new Uint8Array(buf)]), name); return ok('sales', 'POST', '/boq-imports/parse', undefined, fd); };
+  const trays: L[] = [[1, 'Supply, Installation, Testing & Commissioning of cable trays', null, null, null, null],
+    [1.1, '42U Rack Frame 800x1000', 10, 'PCs', 65000, 3000], [1.2, 'Cable tray 150x150', 200, 'Mtr', 1600, 290],
+    [1.3, 'Tray 150x50', 20, 'Mtr', 900, 100], [1.4, 'Tray 150x75', 20, 'Mtr', 950, 100], [1.5, 'Tray 300x50', 20, 'Mtr', 1000, 100],
+    [1.6, 'Tray 300x75', 20, 'Mtr', 1050, 100], [1.7, 'Tray 450x50', 20, 'Mtr', 1100, 100], [1.8, 'Tray 450x75', 20, 'Mtr', 1150, 100],
+    [1.9, 'Tray 600x50', 20, 'Mtr', 1200, 100], [1.1, 'Tray 600x75', 30, 'Mtr', 1250, 100], [1.11, 'Accessories', 1, 'Lot', null, null], [1.12, 'Project management', null, null, null, null]];
+  const it: L[] = [[1, 'Horizontal cabling', null, null, null, null], [1.1, 'Cat6A UTP cable 305 m', 40, 'Nos', 22000, 7900], [1.2, 'Cat6A outlet', 300, 'Nos', 575, 118]];
+  const p = await upload(await boq([{ name: 'Trays', lines: trays }, { name: 'IT', lines: it }]), 'Harbour BOQ R0.xlsx');
+  assert.equal(p.doc.project, 'Harbour Data Centre'); assert.equal(p.doc.summarySheet, 'Summary');
+  assert.deepEqual(p.doc.paymentTerms, [{ stage: 'ADVANCE', percent: 30 }, { stage: 'DELIVERY', percent: 70 }]);
+  const [T, I] = p.doc.sheets;
+  assert.equal(T.system, 'Trays BOQ', 'system named as on the Summary sheet'); assert.equal(T.split, true);
+  assert.deepEqual(T.lines.map((l: any) => l.srNo), ['1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7', '1.8', '1.9', '1.10', '1.11', '1.12'], '1.1 after 1.9 is 1.10');
+  assert.equal(T.lines[0].section, 'Supply, Installation, Testing & Commissioning of cable trays');
+  assert.deepEqual(T.lines[0].breakup, { 'Internal BF': 5, GF: 5 });
+  assert.equal(T.lines[11].include, false, 'scope-only line left out'); assert.equal(T.lines[10].include, true, 'a lot with no rate is included at 0');
+  assert.equal(T.ours.supply, T.client.supply); assert.equal(T.summary.install, T.client.install); assert.deepEqual(T.warnings, []);
+
+  // the IT sheet comes in with a corrected rate on one line
+  const q = await ok('sales', 'POST', `/boq-imports/${p.id}/commit`, {
+    mode: 'NEW', clientId: ctx.client.id, siteId: ctx.site.id, paymentTerms: p.doc.paymentTerms,
+    sheets: [{ sheet: 'Trays', include: true, system: 'Cable trays' }, { sheet: 'IT', include: true, system: I.system, lines: [{ ...I.lines[1], supplyRate: 600 }] }],
+  });
+  const qd = await ok('sales', 'GET', `/quotations/${q.id}`);
+  assert.deepEqual(qd.systems.map((s: any) => s.name), ['Cable trays', 'IT BOQ']);
+  assert.equal(qd.items.length, 11 + 2); assert.ok(qd.items.every((l: any) => l.itemId === null), 'not linked to inventory');
+  const rack = qd.items[0];
+  assert.equal(rack.srNo, '1.1'); assert.equal(rack.system, 'Cable trays'); assert.equal(rack.supplyRate, 65000); assert.equal(rack.installRate, 3000); assert.equal(rack.rate, 68000); assert.equal(rack.taxable, 680000);
+  assert.equal(qd.items.find((l: any) => l.srNo === '1.2' && l.system === 'IT BOQ').supplyRate, 600);
+  assert.equal(qd.subject, 'Harbour Data Centre'); assert.match(qd.terms, /GST Extra/);
+  const pdf = await call('sales', 'GET', `/quotations/${q.id}/pdf`); assert.equal(pdf.status, 200);
+  await ok('sales', 'PATCH', `/quotations/${q.id}/rate-display`, { rateDisplay: 'COMBINED' });
+  assert.equal((await call('sales', 'GET', `/quotations/${q.id}/pdf`)).status, 200);
+
+  // another system's BOQ added to the same quotation
+  const cctv = await upload(await boq([{ name: 'CCTV', lines: [[1, 'Cameras', null, null, null, null], [1.1, 'Dome camera 4MP', 50, 'Nos', 4200, 600]] }], false), 'CCTV.xlsx');
+  assert.equal(cctv.doc.sheets[0].system, 'CCTV');
+  await ok('sales', 'POST', `/boq-imports/${cctv.id}/commit`, { mode: 'ADD', quotationId: q.id, sheets: [{ sheet: 'CCTV', include: true, system: 'CCTV' }] });
+  const q2 = await ok('sales', 'GET', `/quotations/${q.id}`);
+  assert.deepEqual(q2.systems.map((s: any) => s.name), ['Cable trays', 'IT BOQ', 'CCTV']); assert.equal(q2.items.length, 14);
+  // purchase rate entered on a line survives the client's revision
+  const lines = q2.items.map((l: any) => ({ ...l, costRate: l.srNo === '1.1' && l.system === 'Cable trays' ? 52000 : l.costRate }));
+  await ok('sales', 'PUT', `/quotations/${q.id}`, { clientId: q2.clientId, siteId: q2.siteId, subject: q2.subject, paymentTerms: q2.paymentTerms, lines });
+  const q3 = await ok('sales', 'GET', `/quotations/${q.id}`);
+  assert.equal(q3.items[0].supplyRate, 65000, 'editing keeps the split'); assert.equal(q3.items[0].system, 'Cable trays');
+  // the rate changed on its own: both parts move in proportion
+  const l2 = q3.items.map((l: any, i: number) => (i === 0 ? { ...l, rate: 34000 } : l));
+  await ok('sales', 'PUT', `/quotations/${q.id}`, { clientId: q3.clientId, siteId: q3.siteId, subject: q3.subject, paymentTerms: q3.paymentTerms, lines: l2 });
+  const q4 = await ok('sales', 'GET', `/quotations/${q.id}`);
+  assert.equal(q4.items[0].supplyRate, 32500); assert.equal(q4.items[0].installRate, 1500);
+  await ok('sales', 'PUT', `/quotations/${q.id}`, { clientId: q4.clientId, siteId: q4.siteId, subject: q4.subject, paymentTerms: q4.paymentTerms, lines: q4.items.map((l: any, i: number) => (i === 0 ? { ...l, rate: 68000 } : l)) });
+  await ok('admin', 'POST', `/quotations/${q.id}/status`, { status: 'APPROVED' });
+  await ok('sales', 'POST', `/quotations/${q.id}/status`, { status: 'SENT' });
+
+  // the client's revised trays BOQ: 1.2 qty up, 1.3 removed, 1.13 new, 1.1 rate changed
+  const trays2: L[] = trays.filter((l) => l[0] !== 1.3).map((l) => (l[0] === 1.2 ? [1.2, l[1], 260, l[3], l[4], l[5]] as L : l[0] === 1.1 && l[1].startsWith('42U') ? [1.1, l[1], 10, 'PCs', 64000, 3000] as L : l));
+  trays2.push([1.13, 'Wire basket 150x600', 40, 'Pc', 5200, 1050]);
+  const rv = await upload(await boq([{ name: 'Trays', lines: trays2 }, { name: 'IT', lines: it }]), 'Harbour BOQ R1.xlsx');
+  assert.equal((await call('sales', 'POST', `/boq-imports/${rv.id}/commit`, { mode: 'ADD', quotationId: q.id, sheets: [{ sheet: 'Trays', include: true, system: 'Cable trays' }] })).status, 400, 'sent: only as a revision');
+  const r1 = await ok('sales', 'POST', `/boq-imports/${rv.id}/commit`, { mode: 'REVISE', quotationId: q.id, sheets: [{ sheet: 'Trays', include: true, system: 'Cable trays' }, { sheet: 'IT', include: false, system: 'IT BOQ' }] });
+  assert.match(r1.number, /-R1$/); assert.equal(r1.status, 'DRAFT');
+  assert.equal((await ok('sales', 'GET', `/quotations/${q.id}`)).status, 'REVISED');
+  const ts = r1.diff.systems.find((s: any) => s.name === 'Cable trays');
+  assert.equal(ts.status, 'CHANGED');
+  assert.deepEqual(ts.added.map((l: any) => l.srNo), ['1.13']); assert.deepEqual(ts.removed.map((l: any) => l.srNo), ['1.3']);
+  assert.deepEqual(ts.changed.map((l: any) => [l.srNo, l.fields.join(',')]), [['1.1', 'rate'], ['1.2', 'qty']]);
+  assert.equal(r1.diff.systems.find((s: any) => s.name === 'IT BOQ').status, 'SAME', 'IT kept as it was');
+  assert.equal(r1.diff.systems.find((s: any) => s.name === 'CCTV').status, 'SAME');
+  const cmp = await ok('sales', 'GET', `/quotations/${r1.id}/compare`);
+  assert.equal(cmp.from.number, q2.number); assert.equal(cmp.to.number, r1.number);
+  const rq = await ok('sales', 'GET', `/quotations/${r1.id}`);
+  assert.equal(rq.items.find((l: any) => l.srNo === '1.1' && l.system === 'Cable trays').costRate, 52000, 'purchase rate carried over');
+  assert.equal((await ok('sales', 'GET', `/quotations/${r1.id}/versions`)).length, 2);
+
+  // system order / rename / remove
+  await ok('sales', 'POST', `/quotations/${r1.id}/systems`, { action: 'rename', name: 'IT BOQ', to: 'IT cabling' });
+  await ok('sales', 'POST', `/quotations/${r1.id}/systems`, { action: 'move', name: 'CCTV', dir: 'up' });
+  let rr = await ok('sales', 'GET', `/quotations/${r1.id}`);
+  assert.deepEqual(rr.systems.map((s: any) => s.name), ['Cable trays', 'CCTV', 'IT cabling']);
+  assert.deepEqual([...new Set(rr.items.map((l: any) => l.system))], ['Cable trays', 'CCTV', 'IT cabling']);
+  await ok('sales', 'POST', `/quotations/${r1.id}/systems`, { action: 'remove', name: 'CCTV' });
+  rr = await ok('sales', 'GET', `/quotations/${r1.id}`);
+  assert.ok(!rr.items.some((l: any) => l.system === 'CCTV'));
+
+  // order: unlinked lines; supply on delivery and installation on installation, each at its own rate
+  await ok('admin', 'POST', `/quotations/${r1.id}/status`, { status: 'APPROVED' });
+  const o = await ok('admin', 'POST', `/quotations/${r1.id}/convert`, { paymentTerms: [{ stage: 'ADVANCE', percent: 30 }, { stage: 'DELIVERY', percent: 70 }] });
+  const od = await ok('admin', 'GET', `/orders/${o.id}`);
+  const rackL = od.items.find((l: any) => l.srNo === '1.1' && l.system === 'Cable trays');
+  assert.equal(rackL.itemId, null); assert.equal(rackL.supplyRate, 64000); assert.equal(rackL.sourceKey, 'Cable trays 1.1');
+  assert.deepEqual(rackL.paymentTerms.map((t: any) => t.stage), ['DELIVERY', 'INSTALLATION']);
+  if (od.status === 'DRAFT') await ok('admin', 'POST', `/orders/${o.id}/confirm`, {});
+  await ok('admin', 'PATCH', `/orders/${o.id}/items/${rackL.id}/progress`, { deliveredQty: 4, installedQty: 2 });
+  const bill = await ok('accounts', 'POST', '/invoices/running-bill', { orderId: o.id, lines: [{ orderItemId: rackL.id, stage: 'DELIVERY', qty: 4 }, { orderItemId: rackL.id, stage: 'INSTALLATION', qty: 2 }] });
+  const inv = await ok('accounts', 'GET', `/invoices/${bill.id}`);
+  const sup = inv.items.find((l: any) => l.milestone === 'DELIVERY'), ins = inv.items.find((l: any) => l.milestone === 'INSTALLATION');
+  assert.equal(sup.rate, 64000); assert.equal(sup.taxable, 256000); assert.match(sup.description, / — Supply$/);
+  assert.equal(ins.rate, 3000); assert.equal(ins.taxable, 6000); assert.match(ins.description, / — Installation$/);
+  assert.equal((await call('accounts', 'GET', `/invoices/${bill.id}/pdf`)).status, 200);
+  // linking the lines: a new inventory item made from a line (Stores), or billing only
+  const tray = od.items.find((l: any) => l.srNo === '1.2' && l.system === 'Cable trays');
+  assert.equal((await call('sales', 'PATCH', `/orders/${o.id}/items/${tray.id}/item`, { newItem: { name: 'Cable tray 150x150 with cover', categoryId: ctx.cam.categoryId } })).status, 403);
+  const linked = await ok('admin', 'PATCH', `/orders/${o.id}/items/${tray.id}/item`, { newItem: { name: 'Cable tray 150x150 with cover', categoryId: ctx.cam.categoryId, brand: 'Legrand', model: 'CT150' } });
+  assert.ok(linked.itemId);
+  const item = await ok('admin', 'GET', `/items/${linked.itemId}`);
+  assert.equal(item.unit, 'Mtr'); assert.equal(item.model, 'CT150');
+});

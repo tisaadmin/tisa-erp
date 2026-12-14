@@ -33,6 +33,8 @@ export type CommercialDoc = {
   footerNote?: string;
   /** document currency (default INR) — amounts, totals and words are shown in it */
   currency?: string | null;
+  /** a small table printed before the totals (e.g. the systems of a project quotation with their supply / installation values) */
+  summaryTable?: { title: string; columns: DocColumn[]; rows: Record<string, string | number | null | undefined>[] };
 };
 
 const GREY = '#555555';
@@ -125,7 +127,24 @@ export function renderCommercialDoc(company: Company, d: CommercialDoc): PDFKit.
   drawHead();
   doc.font('Helvetica').fontSize(8).fillColor('#000');
   const fx = !!d.currency && d.currency !== 'INR';
-  d.rows.forEach((r, idx) => {
+  let stripe = 0;
+  d.rows.forEach((r) => {
+    // a heading row across the table (a system / BOQ section)
+    if (r.__heading != null) {
+      const lvl = Number(r.__level ?? 1);
+      doc.font('Helvetica-Bold').fontSize(lvl === 1 ? 9 : 8);
+      const txt = String(r.__heading);
+      const hh = doc.heightOfString(txt, { width: 509 }) + (lvl === 1 ? 8 : 5);
+      if (doc.y + hh + 20 > doc.page.height - 70) { doc.addPage(); doc.y = 40; drawHead(); doc.font('Helvetica-Bold').fontSize(lvl === 1 ? 9 : 8); }
+      const y = doc.y;
+      if (lvl === 1) doc.rect(40, y - 1, 515, hh).fill('#dde7ef');
+      doc.fillColor(lvl === 1 ? ACCENT : '#000').text(txt, 43, y + (lvl === 1 ? 3 : 2), { width: 509 });
+      doc.y = y + hh;
+      doc.font('Helvetica').fontSize(8).fillColor('#000');
+      stripe = 0;
+      return;
+    }
+    const idx = stripe++;
     const cells = d.columns.map((c) => {
       const v = r[c.key];
       return v == null ? '' : c.money && typeof v === 'number' ? (fx ? money(v, d.currency).replace(`${d.currency} `, '') : inr(v)) : String(v);
@@ -143,6 +162,31 @@ export function renderCommercialDoc(company: Company, d: CommercialDoc): PDFKit.
     doc.y = y + rh;
     doc.moveTo(40, doc.y - 1).lineTo(555, doc.y - 1).strokeColor(LINE).lineWidth(0.4).stroke();
   });
+
+  if (d.summaryTable?.rows.length) {
+    const st = d.summaryTable;
+    ensureSpace(doc, 40 + st.rows.length * 14);
+    doc.moveDown(0.6);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(ACCENT).text(st.title, 40, doc.y);
+    doc.moveDown(0.2);
+    let y = doc.y;
+    doc.rect(40, y, 515, 14).fill('#eef3f7');
+    let x = 40;
+    doc.font('Helvetica-Bold').fontSize(8).fillColor('#000');
+    for (const c of st.columns) { doc.text(c.label, x + 3, y + 3.5, { width: c.width - 6, align: c.align ?? 'left' }); x += c.width; }
+    y += 15;
+    for (const r of st.rows) {
+      x = 40;
+      const bold = !!r.__bold;
+      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8);
+      const cells = st.columns.map((c) => { const v = r[c.key]; return v == null ? '' : c.money && typeof v === 'number' ? (fx ? money(v, d.currency).replace(`${d.currency} `, '') : inr(v)) : String(v); });
+      const rh = Math.max(...st.columns.map((c, i) => doc.heightOfString(cells[i], { width: c.width - 6 }))) + 5;
+      st.columns.forEach((c, i) => { doc.text(cells[i], x + 3, y + 2, { width: c.width - 6, align: c.align ?? 'left' }); x += c.width; });
+      y += rh;
+      doc.moveTo(40, y - 1).lineTo(555, y - 1).strokeColor(LINE).lineWidth(0.4).stroke();
+    }
+    doc.y = y + 4;
+  }
 
   // Totals
   if (d.totals) {

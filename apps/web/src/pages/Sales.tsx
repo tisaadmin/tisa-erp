@@ -18,6 +18,7 @@ import { OrderProjectTeamCard } from './Projects';
 import { OrderQtyCard } from '../components/OrderQty';
 import { OwnDescription } from '../components/PrintDescription';
 import { OrderItemLinksCard } from '../components/OrderItemLinks';
+import { BoqLinesCard, CompareButton, isBoqQuote, QuoteSystemsCard } from './BoqImport';
 import { OrderVendorBillsCard } from './VendorBills';
 import { DeleteOrderButton } from './Cleanup';
 import { emptyCosting, QuoteCostingCard, QuoteCostingEditor, type QuoteCosting } from '../components/QuoteCosting';
@@ -46,7 +47,8 @@ export function PartyPicker({ clientId, siteId, onChange, siteRequired, lockClie
   );
 }
 
-const linesFrom = (items: any[]): Line[] => items.map((l) => ({ itemId: l.itemId, description: l.description, hsnSac: l.hsnSac, unit: l.unit, qty: l.qty, rate: l.rate, discountPct: l.discountPct, gstRate: l.gstRate, costRate: l.costRate, costVendorId: l.costVendorId, costVendor: l.costVendor }));
+const linesFrom = (items: any[]): Line[] => items.map((l) => ({ itemId: l.itemId, description: l.description, hsnSac: l.hsnSac, unit: l.unit, qty: l.qty, rate: l.rate, discountPct: l.discountPct, gstRate: l.gstRate, costRate: l.costRate, costVendorId: l.costVendorId, costVendor: l.costVendor,
+  system: l.system ?? null, section: l.section ?? null, srNo: l.srNo ?? null, supplyRate: l.supplyRate ?? null, installRate: l.installRate ?? null, remarks: l.remarks ?? null, breakup: l.breakup ?? null }));
 
 // ═══════════════════════ Quotations ═══════════════════════
 
@@ -58,6 +60,7 @@ export function QuotationsPage() {
     <div>
       <PageHeader title="Quotations" actions={can('quotations:create') && <>
         <Link to="/quotations/import"><Button icon={<Upload className="size-4" />}>From Excel (final quote / BOQ)</Button></Link>
+        <Link to="/quotations/boq"><Button icon={<Upload className="size-4" />}>Project quote (client BOQs)</Button></Link>
         <Link to="/quotations/new"><Button variant="primary" icon={<Plus className="size-4" />}>New quotation</Button></Link>
       </>} />
       <Card pad={false}>
@@ -166,7 +169,7 @@ export function QuotationDetail() {
   const nav = useNavigate();
   const { can } = useAuth();
   const { data: q } = useGet<any>(`/quotations/${id}`);
-  const [conv, setConv] = useState<{ clientPoNo: string; clientPoDate: string; paymentTerms: Term[]; isProject?: boolean } | null>(null);
+  const [conv, setConv] = useState<{ clientPoNo: string; clientPoDate: string; paymentTerms: Term[]; isProject?: boolean; splitBilling?: boolean } | null>(null);
   const status = useAction((s: string) => api(`/quotations/${id}/status`, { body: { status: s } }), { success: 'Updated', invalidate: [['/quotations']] });
   const [sendBack, setSendBack] = useState<string | null>(null);
   const doSendBack = useAction(() => api(`/quotations/${id}/status`, { body: { status: 'DRAFT', comment: sendBack } }), { success: 'Sent back with your remarks', invalidate: [['/quotations']], onSuccess: () => setSendBack(null) });
@@ -182,9 +185,10 @@ export function QuotationDetail() {
           {editable && can('quotations:edit') && <Link to={`/quotations/${q.id}/edit`}><Button>Edit</Button></Link>}
           {!['CONVERTED', 'REVISED'].includes(q.status) && can('quotations:edit') && <AdjustPricesButton q={q} />}
           {!['CONVERTED', 'REVISED'].includes(q.status) && can('quotations:create') && <Button loading={revise.isPending} onClick={() => revise.mutate(undefined)}>Create revision</Button>}
+          {q.parentId && !isBoqQuote(q) && <CompareButton q={q} />}
           {(QUOTE_NEXT[q.status] ?? []).filter((a) => !a.perm || can(a.perm)).map((a) => <Button key={a.to} variant={a.variant ?? 'secondary'} loading={status.isPending}
             onClick={() => (q.status === 'PENDING_APPROVAL' && a.to === 'DRAFT' ? setSendBack('') : status.mutate(a.to))}>{a.label}</Button>)}
-          {['ACCEPTED', 'SENT', 'APPROVED'].includes(q.status) && can('orders:create') && <Button variant="primary" onClick={() => setConv({ clientPoNo: '', clientPoDate: '', paymentTerms: q.paymentTerms ?? [{ stage: 'ADVANCE', percent: 100 }] })}>Convert to order</Button>}
+          {['ACCEPTED', 'SENT', 'APPROVED'].includes(q.status) && can('orders:create') && <Button variant="primary" onClick={() => setConv({ clientPoNo: '', clientPoDate: '', paymentTerms: q.paymentTerms ?? [{ stage: 'ADVANCE', percent: 100 }], isProject: isBoqQuote(q) || undefined, splitBilling: true })}>Convert to order</Button>}
         </>} />
       <Card>
         <KV cols={4} items={[['Client', q.client ? <Link className="text-brand-700" to={`/clients/${q.client.id}`}>{q.client.name}</Link> : null], ['Lead', q.lead?.companyName], ['Site', q.site?.name], ['Date', fmtDate(q.date)], ['Valid until', fmtDate(q.validUntil)], ['Place of supply', q.placeOfSupply], ['Revision', q.revision ? `R${q.revision}` : 'Original']]} />
@@ -202,7 +206,7 @@ export function QuotationDetail() {
       {q.status === 'DRAFT' && q.costingSummary && (q.costingSummary.belowTarget
         ? <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900">Gross profit {q.costingSummary.gpPct}% is below the {q.costingSummary.minGpPct}% target — Management has to approve this quotation before it goes to the client. Use <b>Submit for approval</b>.</div>
         : <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-900">Gross profit {q.costingSummary.gpPct}% meets the {q.costingSummary.minGpPct}% target — no approval needed; send it to the client.</div>)}
-      <DocLines doc={q} />
+      {isBoqQuote(q) ? <><QuoteSystemsCard q={q} /><BoqLinesCard doc={q} /></> : <DocLines doc={q} />}
       <QuoteAccessories q={q} />
       <QuoteCostingCard q={q} />
       {q.paymentTerms && <Card title="Payment schedule"><div className="flex flex-wrap gap-2">{q.paymentTerms.map((t: Term) => <Badge key={t.stage} t="blue">{t.percent}% {STAGE_LABEL[t.stage]}</Badge>)}</div></Card>}
@@ -215,7 +219,11 @@ export function QuotationDetail() {
             <Field label="Client PO date"><Input type="date" value={conv.clientPoDate} onChange={(e) => setConv({ ...conv, clientPoDate: e.target.value })} /></Field>
             <ProjectSwitch className="sm:col-span-2" on={!!conv.isProject} onChange={(isProject) => setConv({ ...conv, isProject })} />
           </div>
+          {q.items.some((l: any) => l.supplyRate != null || l.installRate != null) && (
+            <label className="flex items-start gap-2 rounded-md bg-sky-50 p-3 text-sm text-sky-900"><input type="checkbox" className="mt-1" checked={conv.splitBilling !== false} onChange={(e) => setConv({ ...conv, splitBilling: e.target.checked })} />
+              <span><b>Bill supply and installation separately</b> on the BOQ lines — supply against delivery at the supply rate, installation against installed quantity at the installation rate. The schedule below then applies only to lines without the two rates.</span></label>)}
           <div><div className="label">Payment schedule (drives running bills)</div><PaymentTermsEditor terms={conv.paymentTerms} onChange={(paymentTerms) => setConv({ ...conv, paymentTerms })} /></div>
+          {q.items.some((l: any) => !l.itemId) && <p className="text-xs text-slate-500">{q.items.filter((l: any) => !l.itemId).length} line(s) are not linked to inventory yet — after the order is made, link each to an inventory item (or a new item, or “billing only”) on the order before challans and POs.</p>}
         </div>}
       </Modal>
       {(q.history?.length ?? 0) > 0 && (
@@ -305,7 +313,9 @@ export function DocLines({ doc, extraCols, editLine }: { doc: any; extraCols?: {
           <thead><tr><th>#</th><th>Description</th><th>HSN/SAC</th><th className="text-right">Qty</th><th className="text-right">Rate</th><th className="text-right">Disc</th><th className="text-right">GST</th><th className="text-right">Taxable</th>{extraCols?.map((c) => <th key={c.label} className="text-right">{c.label}</th>)}</tr></thead>
           <tbody>
             {doc.items.map((l: any, i: number) => (
-              <tr key={l.id}><td>{i + 1}</td><td className="max-w-md">{l.milestone ? l.description.replace(/ — [^—]+ @ [\d.]+%$/, '') : l.description}{l.milestone && <div><Badge t="blue">{STAGE_LABEL[l.milestone]} @ {l.milestonePercent}%</Badge></div>}
+              <tr key={l.id}><td>{l.srNo ?? i + 1}</td><td className="max-w-md">{(l.system || l.section) && <div className="text-[11px] text-slate-400">{[l.system, l.section].filter(Boolean).join(' · ')}</div>}{l.milestone ? l.description.replace(/ — [^—]+ @ [\d.]+%$/, '').replace(/ — (Supply|Installation)( \((old|revised) rate\))?$/, '$2') : l.description}
+                {l.milestone && <div><Badge t="blue">{/ — (Supply|Installation)( \((old|revised) rate\))?$/.test(l.description) ? l.description.match(/ — (Supply|Installation)/)[1] : `${STAGE_LABEL[l.milestone]} @ ${l.milestonePercent}%`}</Badge></div>}
+                {!l.milestone && (l.supplyRate != null || l.installRate != null) && <div className="text-[11px] text-slate-500">Supply {money(l.supplyRate ?? 0, doc.currency)} + Installation {money(l.installRate ?? 0, doc.currency)}</div>}
                 {!editLine && l.useAltDescription && l.altDescription && <div className="mt-1 text-xs text-brand-800"><span className="text-slate-400">Prints as:</span> {l.altDescription}</div>}
                 {editLine?.desc(l)}</td><td>{editLine ? editLine.hsn(l) : l.hsnSac}</td>
                 <td className="num">{Number(l.qty) === 0 ? <Badge t="violet">Rate only</Badge> : <>{qty(l.qty)} {l.unit}</>}</td><td className="num">{money(l.rate, doc.currency)}</td><td className="num">{l.discountPct ? `${l.discountPct}%` : ''}</td><td className="num">{l.gstRate}%</td><td className="num font-medium">{Number(l.qty) === 0 ? '—' : money(l.taxable, doc.currency)}</td>
