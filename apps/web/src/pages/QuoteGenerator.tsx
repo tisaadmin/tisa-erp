@@ -17,11 +17,12 @@ import { useAction, useGet, useItems, useListQuery, type Page } from '../lib/hoo
 import { PartyPicker } from './Sales';
 
 type Opt = { value: string; label: string };
-type SystemMeta = { code: string; name: string; categoryId: string | null; offered?: boolean; brands: { brand: string; items: number; orders: number }[] };
+type SystemMeta = { code: string; name: string; categoryId: string | null; offered?: boolean; components?: { component: string; unit: string; accessory: boolean }[]; brands: { brand: string; items: number; orders: number }[] };
 type Meta = { projectTypes: Opt[]; regions: (Opt & { currency: string })[]; standards: Opt[]; roomTypes: (Opt & { area: number })[]; systems: SystemMeta[];
   defaults?: { projectType: string; region: 'INDIA' | 'GLOBAL'; designStandard: string; usdRate: number | null } };
 type Room = { type: string; count: number; areaSqm: number | null; label?: string | null };
-type Floor = { name: string; entries: number; rooms: Room[] };
+type Device = { system: string; component: string; qty: number; unit?: string | null };
+type Floor = { name: string; entries: number; rooms: Room[]; devices?: Device[] };
 type Line = {
   key: string; system: string; component: string; description: string; unit: string; itemId: string | null; brand?: string | null; qty: number;
   breakup: Record<string, number> | null; supplyRate: number; installRate: number; costRate: number | null; ruleIds: string[]; manual?: boolean; edited?: boolean; flags?: string[];
@@ -134,8 +135,9 @@ export function TakeoffEditor() {
 
   // floors
   const setFloor = (i: number, p: Partial<Floor>) => set({ floors: f.floors.map((x, j) => (j === i ? { ...x, ...p } : x)) });
+  const setDevice = (i: number, k: number, p: Partial<Device>) => setFloor(i, { devices: (f.floors[i].devices ?? []).map((d, j) => (j === k ? { ...d, ...p } : d)) });
   const setRoom = (i: number, k: number, p: Partial<Room>) => setFloor(i, { rooms: f.floors[i].rooms.map((r, j) => (j === k ? { ...r, ...p } : r)) });
-  const copyFloor = (i: number) => set({ floors: [...f.floors, { ...f.floors[i], name: `${f.floors[i].name} (copy)`, rooms: f.floors[i].rooms.map((r) => ({ ...r })) }] });
+  const copyFloor = (i: number) => set({ floors: [...f.floors, { ...f.floors[i], name: `${f.floors[i].name} (copy)`, rooms: f.floors[i].rooms.map((r) => ({ ...r })), devices: (f.floors[i].devices ?? []).map((d) => ({ ...d })) }] });
 
   // lines
   const setLine = (key: string, p: Partial<Line>) => set({ lines: f.lines.map((l) => (l.key === key ? { ...l, ...p, edited: true } : l)) });
@@ -206,8 +208,8 @@ export function TakeoffEditor() {
         </div>
       </Card>
 
-      <Card title="2. Floors and rooms (survey)" actions={<Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => set({ floors: [...f.floors, blankFloor(f.floors.length)] })}>Add floor</Button>}>
-        <p className="mb-3 text-xs text-slate-500">Count each type of room on every floor. Leave the area blank to use a typical size; enter it for large halls, offices and outdoor areas. Entries are the doors in and out of the floor (exits, main doors).</p>
+      <Card title="2. Floors, rooms and devices (survey)" actions={<Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => set({ floors: [...f.floors, blankFloor(f.floors.length)] })}>Add floor</Button>}>
+        <p className="mb-3 text-xs text-slate-500">Two ways to fill a floor, and you can mix them. <b>Rooms:</b> count each type of room and the quantities are worked out from the rules (leave the area blank to use a typical size). <b>Devices:</b> type the quantities you already know, such as 12 dome cameras, with no rooms or area needed. A device you enter replaces the calculated count, and its accessories (cable, junction boxes, recorders, switches) are still added. Entries are the doors in and out of the floor.</p>
         <div className="space-y-4">
           {f.floors.map((fl, i) => (
             <div key={i} className="rounded-md border border-slate-200 p-3">
@@ -219,7 +221,7 @@ export function TakeoffEditor() {
                   {f.floors.length > 1 && <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => set({ floors: f.floors.filter((_, j) => j !== i) })}>Remove</Button>}
                 </div>
               </div>
-              <table className="w-full text-sm">
+              {fl.rooms.length > 0 && <table className="w-full text-sm">
                 <thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Room type</th><th className="w-24">Count</th><th className="w-36">Area each (m²)</th><th>Note</th><th className="w-8" /></tr></thead>
                 <tbody>
                   {fl.rooms.map((r, k) => (
@@ -232,15 +234,45 @@ export function TakeoffEditor() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
-              <Button size="sm" className="mt-2" icon={<Plus className="size-3.5" />} onClick={() => setFloor(i, { rooms: [...fl.rooms, { type: 'BEDROOM', count: 1, areaSqm: null }] })}>Add room</Button>
+              </table>}
+              <div className="mt-2 flex gap-2">
+                <Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => setFloor(i, { rooms: [...fl.rooms, { type: roomTypes[0]?.value ?? 'BEDROOM', count: 1, areaSqm: null }] })}>Add room</Button>
+                <Button size="sm" icon={<Plus className="size-3.5" />} disabled={!f.systems.length} title={f.systems.length ? undefined : 'Pick the systems first'}
+                  onClick={() => setFloor(i, { devices: [...(fl.devices ?? []), { system: f.systems[0], component: '', qty: 1, unit: null }] })}>Add device quantity</Button>
+              </div>
+              {(fl.devices ?? []).length > 0 && (
+                <table className="mt-3 w-full text-sm">
+                  <thead><tr className="text-left text-xs text-slate-500"><th className="w-56 py-1">System</th><th>Device</th><th className="w-24">Qty</th><th className="w-20">Unit</th><th className="w-8" /></tr></thead>
+                  <tbody>
+                    {(fl.devices ?? []).map((d, k) => {
+                      const comps = sysMeta(d.system)?.components ?? [];
+                      const listId = `dev-${i}-${k}`;
+                      return (
+                        <tr key={k}>
+                          <td className="py-1 pr-2"><Select value={d.system} onChange={(e) => setDevice(i, k, { system: e.target.value })} options={f.systems.map((c) => ({ value: c, label: sysMeta(c)?.name ?? c }))} /></td>
+                          <td className="pr-2">
+                            <Input list={listId} value={d.component} placeholder="Pick or type, e.g. IP dome camera" onChange={(e) => {
+                              const hit = comps.find((c) => c.component.toLowerCase() === e.target.value.trim().toLowerCase());
+                              setDevice(i, k, { component: e.target.value, ...(hit ? { unit: hit.unit } : {}) });
+                            }} />
+                            <datalist id={listId}>{comps.map((c) => <option key={c.component} value={c.component}>{c.accessory ? 'accessory' : ''}</option>)}</datalist>
+                          </td>
+                          <td className="pr-2"><Input type="number" min={0} value={d.qty} onChange={(e) => setDevice(i, k, { qty: Number(e.target.value) || 0 })} /></td>
+                          <td className="pr-2"><Input value={d.unit ?? ''} placeholder="Nos" onChange={(e) => setDevice(i, k, { unit: e.target.value || null })} /></td>
+                          <td><button className="text-slate-400 hover:text-red-600" onClick={() => setFloor(i, { devices: (fl.devices ?? []).filter((_, j) => j !== k) })}><Trash2 className="size-4" /></button></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
             </div>
           ))}
         </div>
       </Card>
 
       <Card title="3. Takeoff" actions={<span className="text-sm text-slate-600">Supply {money(totals.supply, currency)} · Installation {money(totals.install, currency)} · <b>Total {money(totals.total, currency)}</b> {currency === 'INR' ? '+ GST' : ''}</span>}>
-        {!f.lines.length ? <Empty>Pick the systems, add floors and rooms, then press “Calculate quantities”.</Empty> : (
+        {!f.lines.length ? <Empty>Pick the systems, add rooms or device quantities on each floor, then press “Calculate quantities”.</Empty> : (
           <>
             {flagged > 0 && <p className="mb-2 flex items-center gap-1.5 text-sm text-amber-700"><AlertTriangle className="size-4" />{flagged} line{flagged > 1 ? 's need' : ' needs'} an item or a rate — pick an inventory item or type the rates.</p>}
             <div className="overflow-x-auto">

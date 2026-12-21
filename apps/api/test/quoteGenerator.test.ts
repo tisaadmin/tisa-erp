@@ -240,3 +240,23 @@ test('settings: quote generator defaults, systems offered, room areas and propos
   await ok('admin', 'DELETE', `/takeoffs/${t.id}`);
   await ok('admin', 'PUT', '/settings/quote-generator', { ...cfg, roomTypes: cfg.standardRoomTypes, proposal: { ...cfg.proposal } });
 });
+
+test('takeoff: device quantities entered directly, with no rooms or area; accessories still follow', async () => {
+  const t = await ok('sales', 'POST', '/takeoffs', {
+    clientId: ctx.client.id, subject: 'Direct quantities', projectType: 'COMMERCIAL', region: 'INDIA', designStandard: 'EN54', systems: ['CCTV'], brands: {},
+    floors: [
+      { name: 'Ground Floor', entries: 2, rooms: [], devices: [{ system: 'CCTV', component: 'IP dome camera', qty: 30 }, { system: 'CCTV', component: 'IP bullet camera', qty: 6 }] },
+      { name: 'First Floor', entries: 0, rooms: [{ type: 'CORRIDOR', count: 1, areaSqm: 400 }], devices: [{ system: 'CCTV', component: 'IP dome camera', qty: 10 }, { system: 'CCTV', component: 'PTZ camera', qty: 2, unit: 'Nos' }] },
+    ],
+    calculate: true,
+  });
+  const get = (c: string) => t.lines.find((l: any) => l.component === c);
+  assert.equal(get('IP dome camera').qty, 40, 'the corridor rule (400 m² → 5 domes) gives way to the 10 typed on that floor');
+  assert.deepEqual(get('IP dome camera').breakup, { 'Ground Floor': 30, 'First Floor': 10 });
+  assert.equal(get('IP bullet camera').qty, 6, 'typed bullets replace the one-per-entry count');
+  assert.equal(get('PTZ camera').qty, 2, 'a device the rules do not know is kept');
+  assert.equal(get('Network video recorder 32 channel').qty, 2, '46 cameras → 2 recorders of 32');
+  assert.equal(get('Surveillance hard disk 8TB').qty, 8, '46 cameras → 8 disks at 1 per 6');
+  assert.equal(get('Surveillance monitor 32 inch').qty, 1);
+  await ok('admin', 'DELETE', `/takeoffs/${t.id}`);
+});

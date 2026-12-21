@@ -210,10 +210,27 @@ export function countTakeoff(p: { floors: TakeoffFloor[]; systems: string[]; pro
       } else if (r.basis === 'ENTRY') addF(a, f.name, up((Number(f.entries) || 0) * q));
     }
   }
+  // devices entered directly: each replaces whatever the rules counted for that component, floor by floor
+  const direct = new Map<string, { system: string; component: string; unit: string; floors: Map<string, number> }>();
+  for (const f of p.floors) for (const d of f.devices ?? []) {
+    if (!p.systems.includes(d.system) || !(Number(d.qty) > 0) || !d.component.trim()) continue;
+    const k = `${d.system}|${ck(d.component)}`;
+    const e = direct.get(k) ?? { system: d.system, component: d.component.trim(), unit: d.unit?.trim() || '', floors: new Map() };
+    e.floors.set(f.name, (e.floors.get(f.name) ?? 0) + Number(d.qty));
+    direct.set(k, e);
+  }
+  for (const [k, e] of direct) {
+    let a = acc.get(k);
+    if (!a) { a = { system: e.system, component: e.component, unit: e.unit || 'Nos', floors: new Map(), project: 0, ruleIds: [], itemId: null, order: acc.size }; acc.set(k, a); }
+    a.floors = new Map([...e.floors].map(([fl, v]) => [fl, up(v)]));
+    a.project = 0;
+    if (e.unit) a.unit = e.unit;
+  }
   // components that follow others (cable per device, NVR per 32 cameras …), in rule order so they can chain
   const fractional = new Map<Acc, number>();
   for (const r of rules.filter((x) => x.basis === 'COMPONENT')) {
     const a = slot(r);
+    if (direct.has(`${r.system}|${ck(r.component)}`)) continue; // entered directly, keep the surveyor's number
     const q = Number(r.qty) || 0;
     const sources = r.ofComponents.map((c) => [...acc.values()].filter((x) => ck(x.component) === ck(c))).flat().filter((x) => x !== a);
     if (q < 1) {

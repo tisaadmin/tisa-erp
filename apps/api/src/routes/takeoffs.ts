@@ -32,7 +32,17 @@ const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 r.get('/estimation/meta', requirePerm('quotations:view'), async (_req, res) => {
   await ensureDefaultRules(db);
   const cfg = await generatorConfig();
-  const systems = (await systemBrands(db)).map((s) => ({ ...s, offered: cfg.systems.includes(s.code) }));
+  // components the rules know, per system, for typing device quantities directly (main devices first, accessories after)
+  const rules = await db.select({ system: estimationRules.system, component: estimationRules.component, unit: estimationRules.unit, basis: estimationRules.basis, sortOrder: estimationRules.sortOrder })
+    .from(estimationRules).where(eq(estimationRules.active, true)).orderBy(asc(estimationRules.sortOrder));
+  const components = (code: string) => {
+    const out: { component: string; unit: string; accessory: boolean }[] = [];
+    for (const r of [...rules.filter((x) => x.basis !== 'COMPONENT'), ...rules.filter((x) => x.basis === 'COMPONENT')]) {
+      if (r.system === code && !out.some((o) => o.component.toLowerCase() === r.component.toLowerCase())) out.push({ component: r.component, unit: r.unit, accessory: r.basis === 'COMPONENT' });
+    }
+    return out;
+  };
+  const systems = (await systemBrands(db)).map((s) => ({ ...s, offered: cfg.systems.includes(s.code), components: components(s.code) }));
   res.json({ projectTypes: PROJECT_TYPES, regions: REGIONS, standards: STANDARDS, roomTypes: cfg.roomTypes, defaults: cfg.defaults, systems });
 });
 
@@ -122,6 +132,9 @@ const takeoffSchema = z.object({
   floors: z.array(z.object({
     name: z.string().trim().min(1, 'Name each floor').max(80), entries: z.coerce.number().int().min(0).default(0),
     rooms: z.array(z.object({ type: z.string().min(1), count: z.coerce.number().int().min(0), areaSqm: z.coerce.number().min(0).nullish().transform((v) => v || null), label: opt })).default([]),
+    devices: z.array(z.object({
+      system: z.enum(SYSTEM_CODES), component: z.string().trim().min(1, 'Name each device').max(200), qty: z.coerce.number().min(0), unit: opt,
+    })).default([]),
   })).default([]),
   lines: z.array(lineSchema).optional(),
   /** recount and reprice from the rules before saving */
