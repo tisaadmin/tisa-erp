@@ -86,7 +86,7 @@ export const DEFAULT_RULES: RuleSeed[] = [
   { system: 'FA', component: 'Addressable fire alarm control panel', basis: 'PROJECT', qty: 1 },
   { system: 'FA', component: 'Fire survival cable 2C x 1.5 sq mm', unit: 'm', basis: 'COMPONENT', of: ['Addressable smoke detector', 'Addressable heat detector', 'Manual call point', 'Sounder with strobe'], qty: 15 },
   // CCTV
-  { system: 'CCTV', component: 'IP dome camera', basis: 'ROOM', rooms: ['LOBBY', 'LIFT_LOBBY', 'STAIR', 'NURSE_STATION', 'SERVER', 'CABIN'], qty: 1 },
+  { system: 'CCTV', component: 'IP dome camera', basis: 'ROOM', rooms: ['LOBBY', 'LIVING', 'STUDY', 'KITCHEN', 'LIFT_LOBBY', 'STAIR', 'NURSE_STATION', 'SERVER', 'CABIN'], qty: 1, notes: 'Entrance, living room, den, kitchen; never in toilets or bedrooms' },
   { system: 'CCTV', component: 'IP dome camera', basis: 'AREA', rooms: ['CORRIDOR', 'OFFICE', 'RESTAURANT', 'BANQUET', 'RETAIL', 'BOH', 'WARD', 'DATA_HALL', 'PANTRY'], perArea: 80, min: 1 },
   { system: 'CCTV', component: 'IP bullet camera', basis: 'ENTRY', qty: 1, notes: 'One covering each entry / exit' },
   { system: 'CCTV', component: 'IP bullet camera', basis: 'AREA', rooms: ['OUTDOOR', 'PARKING'], perArea: 200, min: 1 },
@@ -170,6 +170,9 @@ export type Rule = typeof estimationRules.$inferSelect;
 const ck = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
 const up = (n: number) => Math.ceil(n - 1e-9);
 export const PROJECT_LEVEL = 'Common';
+/** Never in a toilet or bathroom, whatever a rule says: cameras and fire detectors (privacy, steam). */
+export const keptOutOf = (r: { system: string; component: string }, roomType: string) =>
+  roomType === 'TOILET' && (r.system === 'CCTV' || (r.system === 'FA' && /detector/i.test(r.component)));
 
 type Acc = { system: string; component: string; unit: string; floors: Map<string, number>; project: number; ruleIds: string[]; itemId: string | null; order: number };
 
@@ -189,7 +192,7 @@ export function countTakeoff(p: { floors: TakeoffFloor[]; systems: string[]; pro
   };
   const addF = (a: Acc, floor: string, n: number) => { if (n > 0) a.floors.set(floor, (a.floors.get(floor) ?? 0) + n); };
   const area = (room: { type: string; areaSqm?: number | null }) => (room.areaSqm && room.areaSqm > 0 ? room.areaSqm : p.roomAreas?.[room.type] ?? ROOM_AREA.get(room.type) ?? 20);
-  const matches = (r: Rule, type: string) => !r.roomTypes.length || r.roomTypes.includes(type);
+  const matches = (r: Rule, type: string) => (!r.roomTypes.length || r.roomTypes.includes(type)) && !keptOutOf(r, type);
   const perArea = (r: Rule) => (Number(r.perArea) > 0 ? Number(r.perArea) : 0);
 
   for (const r of rules.filter((x) => x.basis !== 'COMPONENT')) {

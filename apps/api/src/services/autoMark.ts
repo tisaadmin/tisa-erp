@@ -9,7 +9,7 @@
  * Positions run 0–1 across and down the drawing image.
  */
 import type { TakeoffFloor, TakeoffMark } from '../db/schema';
-import { countTakeoff, ROOM_AREA, type Rule } from './estimation';
+import { countTakeoff, keptOutOf, ROOM_AREA, type Rule } from './estimation';
 
 type P = { x: number; y: number };
 export type AutoRoom = { label: string; type: string; areaSqm: number | null; at: P; polygon?: P[] | null };
@@ -128,7 +128,7 @@ export function autoMark(p: {
     const placed = new Array(rooms.length).fill(0);
     for (const r of rules.filter((x) => `${x.system}|${ck(x.component)}` === k)) {
       const q = Number(r.qty) || 0, pa = Number(r.perArea) > 0 ? Number(r.perArea) : 0;
-      const idx = rooms.map((_, i) => i).filter((i) => !r.roomTypes.length || r.roomTypes.includes(rooms[i].type));
+      const idx = rooms.map((_, i) => i).filter((i) => (!r.roomTypes.length || r.roomTypes.includes(rooms[i].type)) && !keptOutOf(r, rooms[i].type));
       if (r.basis === 'ROOM') idx.forEach((i) => { placed[i] += up(q); });
       else if (r.basis === 'AREA') idx.forEach((i) => { placed[i] += Math.max(r.minPerRoom, pa ? up(area(rooms[i]) / pa) : 1); });
       else if (r.basis === 'FLOOR_AREA' && idx.length) {
@@ -143,7 +143,7 @@ export function autoMark(p: {
     }
     // per entry, per floor, or anything else the rooms do not account for
     let rest = total - placed.reduce((s, v) => s + v, 0);
-    const targets = entryRooms.length ? entryRooms : largest >= 0 ? [largest] : [];
+    const targets = (entryRooms.length ? entryRooms : largest >= 0 ? [largest] : []).filter((i) => !keptOutOf(line, rooms[i].type));
     for (let j = 0; rest > 0 && targets.length; j++, rest--) placed[targets[j % targets.length]]++;
     placed.forEach((n, i) => { for (let j = 0; j < n; j++) perRoom[i].push({ system: line.system, component: line.component }); });
   }

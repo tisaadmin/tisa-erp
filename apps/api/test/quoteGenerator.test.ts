@@ -390,3 +390,19 @@ test('layout: devices are placed on the drawing automatically, inside their room
   assert.equal(qty(byMarks, 'IP dome camera'), 3);
   assert.equal(byMarks.floors[0].layout.spots.length, 3, 'the rooms are kept so devices can be placed again');
 });
+
+test('cameras go in the entrance, living room, den, passages and kitchen; nothing in bathrooms, even if a rule says so', async () => {
+  const rule = await ok('admin', 'POST', '/estimation-rules', { system: 'CCTV', component: 'IP dome camera', basis: 'ROOM', roomTypes: [], qty: 1 });
+  const t = await ok('sales', 'POST', '/takeoffs', {
+    clientId: ctx.client.id, subject: 'Camera rooms', projectType: 'VILLA', region: 'INDIA', designStandard: 'EN54', systems: ['CCTV', 'FA'], brands: {}, byFloor: true, calculate: true,
+    floors: [
+      { name: 'Toilets', entries: 0, rooms: [{ type: 'TOILET', count: 4, areaSqm: 6 }] },
+      { name: 'Living', entries: 0, rooms: ['LOBBY', 'LIVING', 'STUDY', 'CORRIDOR', 'KITCHEN'].map((type) => ({ type, count: 1, areaSqm: 15 })) },
+    ],
+  });
+  await ok('admin', 'DELETE', `/estimation-rules/${rule.id}`);
+  const dome = t.lines.find((l: any) => l.component === 'IP dome camera');
+  assert.equal(dome.breakup.Toilets, undefined, 'no cameras in toilets');
+  assert.ok(dome.breakup.Living >= 5, 'one each in the entrance, living room, den, passage and kitchen');
+  assert.ok(t.lines.filter((l: any) => /detector/i.test(l.component)).every((l: any) => !l.breakup.Toilets), 'no detectors in toilets');
+});
