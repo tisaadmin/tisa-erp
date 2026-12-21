@@ -1,0 +1,1 @@
+ALTER TABLE "company_settings" ADD COLUMN "generator_config" jsonb DEFAULT '{}'::jsonb NOT NULL;

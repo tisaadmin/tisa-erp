@@ -7,13 +7,14 @@ import { Router } from 'express';
 import { asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type Tx } from '../db';
-import { clients, estimationRules, leads, quotationItems, quotations, takeoffs, type QuoteSystem, type TakeoffLine } from '../db/schema';
+import { clients, companySettings, estimationRules, leads, quotationItems, quotations, takeoffs, type QuoteSystem, type TakeoffLine } from '../db/schema';
 import { audit } from '../lib/audit';
 import { badRequest, notFound, pageParams } from '../lib/http';
 import { inCurrency } from '../lib/gst';
 import { nextNumber } from '../lib/numbering';
 import { requirePerm } from '../middleware/auth';
-import { getCompany, resolvePlaceOfSupply } from '../services/company';
+import { clearCompanyCache, getCompany, resolvePlaceOfSupply } from '../services/company';
+import { DEFAULT_EXCLUSIONS, DEFAULT_SYSTEM_TEXT, generatorConfig, generatorConfigSchema } from '../services/generatorConfig';
 import {
   buildTakeoff, ensureDefaultRules, GENERATOR_SYSTEMS, PROJECT_TYPES, REGIONS, regionCurrency, ROOM_TYPES, STANDARDS, systemBrands, systemName,
 } from '../services/estimation';
@@ -30,7 +31,32 @@ const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 r.get('/estimation/meta', requirePerm('quotations:view'), async (_req, res) => {
   await ensureDefaultRules(db);
-  res.json({ projectTypes: PROJECT_TYPES, regions: REGIONS, standards: STANDARDS, roomTypes: ROOM_TYPES, systems: await systemBrands(db) });
+  const cfg = await generatorConfig();
+  const systems = (await systemBrands(db)).map((s) => ({ ...s, offered: cfg.systems.includes(s.code) }));
+  res.json({ projectTypes: PROJECT_TYPES, regions: REGIONS, standards: STANDARDS, roomTypes: cfg.roomTypes, defaults: cfg.defaults, systems });
+});
+
+// ───────── quote generator settings (Settings → Quote Generator) ─────────
+
+r.get('/settings/quote-generator', async (_req, res) => {
+  res.json({ ...(await generatorConfig()), standardRoomTypes: ROOM_TYPES, standardSystemText: DEFAULT_SYSTEM_TEXT, standardExclusions: DEFAULT_EXCLUSIONS });
+});
+r.put('/settings/quote-generator', requirePerm('settings:edit'), async (req, res) => {
+  const d = generatorConfigSchema.parse(req.body);
+  // room types keep their key once made (quantity rules refer to it); a new one gets a key from its name
+  const used = new Set<string>();
+  const roomTypes = d.roomTypes.map((rt) => {
+    let value = (rt.value || rt.label).toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'ROOM';
+    const stem = value;
+    for (let i = 2; used.has(value); i++) value = `${stem}_${i}`;
+    used.add(value);
+    return { value, label: rt.label, area: rt.area };
+  });
+  const systemText = Object.fromEntries(Object.entries(d.proposal.systemText).filter(([k]) => SYSTEM_CODES.includes(k)));
+  await db.update(companySettings).set({ generatorConfig: { ...d, roomTypes, proposal: { ...d.proposal, systemText } } }).where(eq(companySettings.id, 1));
+  clearCompanyCache();
+  audit(req, 'update', 'settings', 'quote-generator', { systems: d.systems, defaults: d.defaults });
+  res.json(await generatorConfig());
 });
 
 // ───────── quantity rules (Settings) ─────────
@@ -116,7 +142,10 @@ async function prepared(d: TakeoffIn, existing?: TakeoffLine[]) {
   const exchangeRate = currency === 'INR' ? null : d.exchangeRate;
   const base = { ...d, currency, exchangeRate, brands: Object.fromEntries(Object.entries(d.brands).filter(([k, v]) => v && d.systems.includes(k))) };
   let lines = (d.lines ?? existing ?? []) as TakeoffLine[];
-  if (d.calculate || !lines.length) lines = await buildTakeoff(db, { ...base, lines });
+  if (d.calculate || !lines.length) {
+    const cfg = await generatorConfig();
+    lines = await buildTakeoff(db, { ...base, lines, roomAreas: Object.fromEntries(cfg.roomTypes.map((x) => [x.value, x.area])) });
+  }
   const { calculate: _c, ...rest } = base;
   return { ...rest, lines: lines.filter((l) => base.systems.includes(l.system)) };
 }
@@ -225,7 +254,7 @@ r.post('/takeoffs/:id/quotation', requirePerm('quotations:create'), async (req, 
     } else {
       const date = new Date();
       [q] = await tx.insert(quotations).values({
-        ...header, number: await nextNumber(tx, 'QUOTATION', date), date, validUntil: new Date(date.getTime() + 30 * 864e5),
+        ...header, number: await nextNumber(tx, 'QUOTATION', date), date, validUntil: new Date(date.getTime() + (await generatorConfig()).defaults.validityDays * 864e5),
         terms: company.quoteTerms, notes: `Made with the quote generator from takeoff ${t.number}.`, createdById: req.user.id,
       }).returning();
       if (t.leadId) await tx.update(leads).set({ status: 'QUOTED' }).where(eq(leads.id, t.leadId));

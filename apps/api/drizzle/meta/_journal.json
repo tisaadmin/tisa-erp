@@ -281,6 +281,13 @@
       "when": 1797872718002,
       "tag": "0039_quote_generator",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797874281562,
+      "tag": "0040_quote_generator_settings",
+      "breakpoints": true
     }
   ]
 }

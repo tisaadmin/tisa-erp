@@ -88,6 +88,8 @@ export const companySettings = pgTable('company_settings', {
   loginDomains: text().array().notNull().default(['tisa.in']),
   /** rate card for quotation costing: manpower roles (₹/man-day), transport presets, service cost % of project value */
   costingConfig: jsonb().$type<CostingConfig>().notNull().default({}),
+  /** Quote generator settings (Settings → Quote Generator): see services/generatorConfig.ts */
+  generatorConfig: jsonb().$type<Record<string, unknown>>().notNull().default({}),
   /** payroll policy: hours rule, weekly offs, per-day basis, statutory deductions, leave accrual (see services/payroll.ts) */
   payrollConfig: jsonb().$type<Record<string, unknown>>().notNull().default({}),
   updatedAt: updatedAt(),

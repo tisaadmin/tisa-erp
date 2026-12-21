@@ -1,5 +1,5 @@
 /**
- * Proposal PDF for quote-generator quotations: an A3 document, landscape or portrait, in the format of the PT Villa Nairobi ELV proposal,
+ * Proposal PDF for quote-generator quotations: an A4 document, landscape or portrait, in the format of the PT Villa Nairobi ELV proposal,
  * carrying the Tisa logo — cover, cover letter, contents and floor snapshot, design considerations, commercial estimate,
  * bill of quantities, assumptions and exclusions, and a thank-you page. Layout drawings join it in a later phase.
  */
@@ -12,6 +12,7 @@ import { estimationRules, quotationItems, quotations, takeoffs, type TakeoffLine
 import { fmtDate } from '../lib/dates';
 import { notFound } from '../lib/http';
 import { getCompany } from './company';
+import { generatorConfig } from './generatorConfig';
 import { GENERATOR_SYSTEMS, PROJECT_LEVEL, PROJECT_TYPES, standardLabel } from './estimation';
 
 const M = 48;
@@ -25,75 +26,19 @@ function logo() {
   return logoBuf;
 }
 
-/** What each system is about, for the cover letter and the design considerations page. */
-const SYSTEM_TEXT: Record<string, { short: string; lead: string; points: (std: string) => string[] }> = {
-  CCTV: { short: 'CCTV', lead: 'IP cameras with H.265 compression keep detail high and storage low, recorded centrally with remote viewing.', points: () => [
-    'Cameras cover every entry, exit, lobby and circulation route, with outdoor bullets on the perimeter.',
-    'Recording sized for about 30 days at 4 MP with H.265, on surveillance-grade drives.',
-    'PoE cameras home-run to the network rack, so one cable carries power and video.'] },
-  FA: { short: 'Fire alarm', lead: 'An addressable fire alarm system reports the exact location of every device to one panel.', points: (std) => [
-    `Detector spacing to ${std}: smoke detection in rooms and escape routes, heat detection in kitchens, plant and parking.`,
-    'Manual call points at every exit, and sounder-strobes so the alarm is heard and seen on every floor.',
-    'Loop wiring in fire-survival cable so the system keeps working during a fire.'] },
-  PA: { short: 'Public address', lead: 'Zoned public address for announcements, background music and voice evacuation.', points: () => [
-    'Ceiling speakers spaced for even sound in every occupied area, horn speakers outdoors and in parking.',
-    'Amplifiers sized with spare capacity, and a paging microphone at the security or reception desk.',
-    'Can be linked to the fire alarm for automatic evacuation messages.'] },
-  ACS: { short: 'Access control', lead: 'Card access on entries and sensitive rooms, managed from one software.', points: () => [
-    'Readers, electromagnetic locks and exit switches on every controlled door.',
-    'Two-door controllers on the network, with audit trails and time zones in the software.',
-    'Doors release automatically on a fire alarm.'] },
-  PDN: { short: 'Structured cabling', lead: 'CAT6 structured cabling is the one backbone that every IP system rides on.', points: () => [
-    'Data outlets in every room that needs them, plus one for each camera, access point and phone.',
-    'Home-run cabling to patch panels in floor racks, with a main rack for the core equipment.',
-    'Every outlet labelled and tested before handover.'] },
-  NET: { short: 'Network', lead: 'A managed network with PoE switching, Wi-Fi and a firewall, separated by function.', points: () => [
-    'Wi-Fi access points placed for coverage in every occupied area, indoor and outdoor.',
-    'PoE access switches power cameras, access points and phones from the rack.',
-    'A core switch and firewall with separate networks for family, guests, cameras and building systems.'] },
-  BMS: { short: 'BMS', lead: 'A building management system to monitor and control HVAC and plant from one screen.', points: () => [
-    'DDC controllers in plant and electrical rooms, with room sensors where comfort matters.',
-    'Points finalised from the HVAC and MEP equipment schedules.',
-    'Open protocols (BACnet / Modbus) for integration with other systems.'] },
-  PHY: { short: 'Physical security', lead: 'Physical security measures matched to the risk at each entry point.', points: () => [
-    'Vehicle and pedestrian control at the site entries.',
-    'Devices selected for the site’s risk level and local regulations.',
-    'Integrated with CCTV and access control for one view of each event.'] },
-  TEL: { short: 'Telephony', lead: 'An IP-PBX with IP phones for intercom, room-to-room and outside calls.', points: () => [
-    'IP phones in every room that needs one, powered from the PoE switches.',
-    'SIP trunk ready for outside lines, with voicemail and call groups.',
-    'Door stations and intercoms can join the same system.'] },
-  AV: { short: 'Audio visual', lead: 'Audio-visual systems for meetings, presentations and entertainment.', points: () => [
-    'Displays and conferencing bars sized to each meeting room.',
-    'Home theatre with projection and surround sound where planned.',
-    'One-touch control and cable management for a clean finish.'] },
-  LC: { short: 'Lighting controls', lead: 'Lighting control with scenes, dimming and occupancy sensing.', points: () => [
-    'Keypads in each main room for scenes, with dimming modules on the circuits.',
-    'Occupancy sensors in toilets, corridors and stores to save energy.',
-    'A gateway for app control and integration with other systems.'] },
-  FF: { short: 'Fire fighting', lead: 'Sprinkler protection, hose reels and extinguishers to the applicable standard.', points: (std) => [
-    `Sprinkler spacing to ${std}, light hazard in occupied rooms and ordinary hazard in kitchens, plant and parking.`,
-    'A hose reel on every floor and portable extinguishers spread across each floor.',
-    'Final hydraulic design and pump sizing follow the approved drawings.'] },
-  GSS: { short: 'Gas suppression', lead: 'Clean-agent gas suppression for server, UPS and electrical rooms.', points: () => [
-    'One system per protected room, sized from the room’s volume.',
-    'Safe for people and equipment, leaving no residue.',
-    'Detection, release and abort controls linked to the fire alarm.'] },
-  WLD: { short: 'Water leak detection', lead: 'Water leak detection under raised floors and around plant.', points: () => [
-    'Sensing cable around the areas at risk, with a controller in each protected room.',
-    'Alarms show the leak location and can be sent to the BMS.',
-    'Early warning before water reaches equipment.'] },
-  RRS: { short: 'Rodent repellent', lead: 'Ultrasonic rodent repellent to protect cabling and equipment.', points: () => [
-    'Transducers spaced to cover each protected room.',
-    'Controllers monitor every transducer.',
-    'Chemical-free, so it is safe in occupied and technical areas.'] },
-};
+/** Short names for the cover; the wording for each system comes from Settings → Quote Generator. */
+const SHORT: Record<string, string> = { CCTV: 'CCTV', FA: 'Fire alarm', PA: 'Public address', ACS: 'Access control', PDN: 'Structured cabling', NET: 'Network', BMS: 'BMS', PHY: 'Physical security', TEL: 'Telephony', AV: 'Audio visual', LC: 'Lighting controls', FF: 'Fire fighting', GSS: 'Gas suppression', WLD: 'Water leak detection', RRS: 'Rodent repellent' };
 const sysByName = (name: string | null) => GENERATOR_SYSTEMS.find((s) => s.name === name);
 const sysCode = (name: string | null) => sysByName(name)?.code ?? '';
 
-export async function proposalPdf(id: string, layout: ProposalLayout = 'landscape') {
+export async function proposalPdf(id: string, layoutIn?: ProposalLayout) {
+  const cfg = await generatorConfig();
+  const layout = layoutIn ?? cfg.defaults.layout;
   const P = layout === 'portrait';
-  const W = P ? 841.89 : 1190.55, H = P ? 1190.55 : 841.89;
+  // A4 sheet. Pages are drawn on a slightly larger canvas (W × H) and scaled by S onto the sheet, so the type
+  // comes out at a comfortable A4 size (10.5 pt body → 8.6 pt) while the layout keeps its proportions.
+  const S = 0.82, sheetW = P ? 595.28 : 841.89, sheetH = P ? 841.89 : 595.28;
+  const W = sheetW / S, H = sheetH / S;
   const company = await getCompany();
   const q = await db.query.quotations.findFirst({ where: eq(quotations.id, id), with: { items: { orderBy: [asc(quotationItems.sortOrder)] }, client: true, lead: true, site: true } });
   if (!q) throw notFound('Quotation');
@@ -145,15 +90,20 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
   for (const c of [...countable].sort((a, b) => b.qty - a.qty)) if (picks.length < 6 && !picks.includes(c)) picks.push(c);
   const keyStats = [...picks].sort((a, b) => b.qty - a.qty).slice(0, 6);
 
-  const doc = new PDFDocument({ size: 'A3', layout, margin: 0, bufferPages: true, autoFirstPage: false, info: { Title: `${project} — Proposal ${rev}`, Author: company.legalName || company.name } });
+  const doc = new PDFDocument({ size: 'A4', layout, margin: 0, bufferPages: true, autoFirstPage: false, info: { Title: `${project} — Proposal ${rev}`, Author: company.legalName || company.name } });
   const companyName = company.legalName || company.name;
+  // every page: scale the canvas onto the sheet, and let text use the whole canvas before wrapping or breaking
+  doc.on('pageAdded', () => {
+    doc.page.margins = { top: 0, left: 0, right: sheetW - W, bottom: sheetH - H };
+    doc.scale(S);
+  });
 
   // ── helpers ──
   const header = (title: string, sub: string) => {
     doc.rect(0, 0, W, 6).fill(ORANGE);
     const img = logo();
     if (img) doc.image(img, M, 26, { fit: [74, 32] });
-    const rw = P ? 230 : 400;
+    const rw = P ? 220 : 340;
     doc.fillColor(INK).font('Helvetica-Bold').fontSize(P ? 20 : 24).text(title, M + 92, P ? 28 : 26, { lineBreak: false });
     doc.fillColor(GREY).font('Helvetica').fontSize(P ? 9.5 : 10.5).text(sub, M + 92, 56, { width: W - 2 * M - 92, height: 14, lineBreak: false, ellipsis: true });
     doc.fillColor(GREY).font('Helvetica-Bold').fontSize(8).text(projectLine.toUpperCase(), W - M - rw, 30, { width: rw, align: 'right', height: 10, ellipsis: true });
@@ -187,7 +137,7 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
   const title = systems.some((s) => ['FA', 'FF', 'GSS'].includes(s.code)) && systems.some((s) => ['CCTV', 'NET', 'PDN', 'ACS'].includes(s.code))
     ? 'Integrated Building Systems' : 'Integrated ELV Systems';
   doc.font('Helvetica-Bold').fontSize(46).fillColor(INK).text(title, M + 10, 336, { width: textW, lineGap: -4 });
-  doc.font('Helvetica').fontSize(15).fillColor('#444444').text(systems.map((s) => SYSTEM_TEXT[s.code]?.short ?? s.name).join('  ·  '), M + 10, doc.y + 10, { width: textW });
+  doc.font('Helvetica').fontSize(15).fillColor('#444444').text(systems.map((s) => SHORT[s.code] ?? s.name).join('  ·  '), M + 10, doc.y + 10, { width: textW });
   let cy = doc.y + 22;
   doc.moveTo(M + 10, cy).lineTo(M + 110, cy).lineWidth(1.5).strokeColor(INK).stroke();
   doc.font('Helvetica-Bold').fontSize(17).fillColor(INK).text(projectLine, M + 10, cy + 18, { width: textW });
@@ -198,17 +148,18 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
   if (floorNames.length) coverStats.push([String(floorNames.length), floorNames.length === 1 ? 'Floor, one design' : 'Floors, one design']);
   coverStats.forEach(([n, l], i) => {
     // portrait: two columns in the amber band; landscape: one column in the panel
-    const sx = P ? M + 10 + (i % 2) * 330 : W - 380, sy = P ? H * 0.71 + Math.floor(i / 2) * 56 : H - 300 + i * 52;
+    const sx = P ? M + 10 + (i % 2) * 320 : W - 360, sy = P ? H * 0.71 + Math.floor(i / 2) * 56 : H - 300 + i * 52;
     doc.font('Helvetica-Bold').fontSize(30).fillColor('#FFFFFF').text(n, sx, sy, { width: 90, align: 'right' });
-    doc.font('Helvetica-Bold').fontSize(10).text(l, sx + 100, sy + 12, { width: P ? 210 : 240 });
+    doc.font('Helvetica-Bold').fontSize(10).text(l, sx + 100, sy + 12, { width: P ? 200 : 210 });
   });
 
   // ── 2. cover letter ──
   let y = newPage('Cover Letter', 'Solution design and key considerations');
   // landscape: the letter on the left and the at-a-glance card on the right; portrait: the card runs across the foot
-  const colW = P ? W - 2 * M : 690, gx = P ? M : M + colW + 50, gw = W - M - gx;
-  const glanceTop = P ? H - 400 : 100, glanceH = P ? 260 : H - 160;
-  const letterEnd = P ? glanceTop - 120 : H - 190;
+  const colW = P ? W - 2 * M : Math.round(W * 0.64), gx = P ? M : M + colW + 30, gw = W - M - gx;
+  // the signature follows the letter; in portrait the at-a-glance card follows the signature (between H − 380 and H − 290)
+  const glanceH = P ? 250 : H - 160;
+  const letterEnd = P ? H - 432 : H - 205;
   y = para(date, M, y, colW, 10.5);
   y = para([forName, forOrg !== forName ? forOrg : null, project, place].filter(Boolean).join('\n'), M, y + 12, colW);
   doc.font('Helvetica-Bold').fontSize(10.5).fillColor(INK).text(`Subject:  ${title} for ${project} — Solution Proposal (${rev})`, M, y + 12, { width: colW });
@@ -218,17 +169,22 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
   for (const s of systems) {
     const top = comps.filter((c) => c.system === s.code && !c.derived && !/^(m|mtr|rmt)$/i.test(c.unit)).sort((a, b) => b.qty - a.qty).slice(0, 3);
     const counts = top.length ? `${top.map((c) => `${c.qty} × ${c.label}`).join(', ')}. ` : '';
-    doc.font('Helvetica-Bold').fontSize(10.5).fillColor(INK).text(`${s.name}. `, M, y + 8, { width: colW, continued: true, lineGap: 3 })
-      .font('Helvetica').text(`${counts}${SYSTEM_TEXT[s.code]?.lead ?? ''}`, { lineGap: 3 });
+    doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(`${s.name}. `, M, y + 7, { width: colW, continued: true, lineGap: 2.5 })
+      .font('Helvetica').text(`${counts}${cfg.proposal.systemText[s.code]?.lead ?? ''}`, { lineGap: 2.5 });
     y = doc.y;
-    if (y > letterEnd) break;
+    if (y > letterEnd && s !== systems[systems.length - 1]) {
+      const rest = systems.slice(systems.indexOf(s) + 1).map((x) => x.name);
+      y = para(`The proposal also covers ${rest.join(', ')}, described on the following pages.`, M, y + 7, colW, 10);
+      break;
+    }
   }
-  y = para('We would welcome the opportunity to walk you through this proposal, and to schedule a site survey to finalise device positions before execution.', M, y + 10, colW);
+  if (cfg.proposal.closing) y = para(cfg.proposal.closing, M, y + 10, colW);
   y = para('Yours sincerely,', M, y + 10, colW);
-  const sigY = P ? glanceTop - 100 : H - 130, sigLine = P ? glanceTop - 46 : H - 92;
+  const sigY = y + 12, sigLine = sigY + 34;
+  const glanceTop = P ? Math.min(H - 290, Math.max(H - 380, sigLine + 42)) : 100;
   doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(`For ${companyName}`, M, sigY);
   doc.moveTo(M, sigLine).lineTo(M + 200, sigLine).lineWidth(0.6).strokeColor(INK).stroke();
-  doc.font('Helvetica').fontSize(9).fillColor(GREY).text('Authorised Signatory', M, sigLine + 6);
+  doc.font('Helvetica').fontSize(9).fillColor(GREY).text('Authorised Signatory', M, sigLine + 5);
   // at a glance
   card(gx, glanceTop, gw, glanceH, CREAM);
   doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text('The proposal at a glance', gx + 22, glanceTop + 22);
@@ -240,8 +196,8 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
   glance.forEach(([n, l, sub], i) => {
     const sx = gx + 22 + (P ? (i % 2) * statW : 0), sy = P ? glanceTop + 56 + Math.floor(i / 2) * 64 : gy;
     doc.font('Helvetica-Bold').fontSize(26).fillColor(ORANGE).text(n, sx, sy, { width: 70 });
-    doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(l, sx + (P ? 62 : 78), sy + 4, { width: statW - (P ? 70 : 88), height: 26 });
-    doc.font('Helvetica').fontSize(8).fillColor(GREY).text(sub, sx + (P ? 62 : 78), doc.y + 2, { width: statW - (P ? 70 : 88), height: 22 });
+    doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(l, sx + (P ? 62 : 70), sy + 4, { width: statW - (P ? 70 : 74), height: 26 });
+    doc.font('Helvetica').fontSize(8).fillColor(GREY).text(sub, sx + (P ? 62 : 70), doc.y + 2, { width: statW - (P ? 70 : 74), height: 22 });
     if (!P) gy += 54;
   });
   gy = P ? glanceTop + 56 : gy + 6;
@@ -262,7 +218,7 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
     ['Bill of quantities', 'Every line with supply and installation rates'], ['Assumptions & exclusions', 'What the proposal is based on and what it leaves out'],
   ];
   // landscape: contents down the left, summary on the right; portrait: contents in two columns, summary below
-  const cColW = P ? (W - 2 * M - 40) / 2 : 380;
+  const cColW = P ? (W - 2 * M - 40) / 2 : 300;
   contents.forEach(([a, b], i) => {
     const cx = P ? M + Math.floor(i / 3) * (cColW + 40) : M, yy = y + (P ? i % 3 : i) * 62;
     doc.font('Helvetica-Bold').fontSize(20).fillColor(ORANGE).text(String(i + 1).padStart(2, '0'), cx, yy);
@@ -270,14 +226,14 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
     doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(b, cx + 52, yy + 19);
     doc.moveTo(cx + 52, yy + 40).lineTo(cx + cColW, yy + 40).lineWidth(0.5).strokeColor(LINE).stroke();
   });
-  const tx = P ? M : M + 440, tw = W - M - tx;
+  const tx = P ? M : M + 340, tw = W - M - tx;
   if (P) y += 3 * 62 + 30;
   doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text('Device summary by floor', tx, y);
   doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(t ? `From the ${t.source.toLowerCase()} on takeoff ${t.number}` : 'From the bill of quantities', tx, doc.y + 2);
   const cols = picks.slice(0, 6);
   let ty = doc.y + 12;
   if (cols.length && floorNames.length) {
-    const firstW = P ? 150 : 190, cw = (tw - firstW) / cols.length;
+    const firstW = 150, cw = (tw - firstW) / cols.length;
     doc.rect(tx, ty, tw, 40).fill(INK);
     cols.forEach((c, i) => doc.font('Helvetica-Bold').fontSize(8).fillColor('#FFFFFF').text(c.label, tx + firstW + i * cw + 4, ty + 9, { width: cw - 8, align: 'center', height: 30 }));
     ty += 40;
@@ -293,7 +249,7 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
     cols.forEach((c, i) => doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(String(c.qty), tx + firstW + i * cw, ty + 11, { width: cw, align: 'center' }));
     ty += 52;
   }
-  const firstColW = P ? 160 : 190;
+  const firstColW = 160;
   doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text('Also included in the offer', tx, ty);
   ty = doc.y + 10;
   for (const s of systems) {
@@ -312,11 +268,11 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
   y = newPage('Design Considerations', 'The thinking behind each system');
   const perRow = P ? 2 : 3, cw2 = (W - 2 * M - (perRow - 1) * 22) / perRow;
   let ch = 0;
-  systems.filter((s) => SYSTEM_TEXT[s.code]).forEach((s, i) => {
+  systems.filter((s) => cfg.proposal.systemText[s.code]?.points.length).forEach((s, i) => {
     if (i && i % perRow === 0) { y += ch + 22; ch = 0; }
     if (y > H - 220) { y = newPage('Design Considerations (continued)', 'The thinking behind each system'); }
     const x = M + (i % perRow) * (cw2 + 22);
-    const pts = SYSTEM_TEXT[s.code].points(std || 'the applicable standard');
+    const pts = cfg.proposal.systemText[s.code].points.map((p) => p.replaceAll('{standard}', std || 'the applicable standard'));
     doc.font('Helvetica').fontSize(9.5);
     const h = 56 + pts.reduce((a, p) => a + doc.heightOfString(p, { width: cw2 - 52, lineGap: 2 }) + 8, 0);
     ch = Math.max(ch, h);
@@ -352,24 +308,24 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
   });
   for (const [[x, ty2], v, l, fill] of [[gtPos[0], supplyTotal, 'Grand Total (Hardware Supply)', PEACH], [gtPos[1], installTotal, 'Grand Total (Installation Services)', AMBER]] as const) {
     card(x, ty2, gtW, gtH, fill);
-    doc.font('Helvetica-Bold').fontSize(30).fillColor(INK).text(fmt(v), x + 26, ty2 + 24, { width: gtW - 240 });
+    doc.font('Helvetica-Bold').fontSize(26).fillColor(INK).text(fmt(v), x + 26, ty2 + 24, { width: gtW - 220 });
     doc.font('Helvetica').fontSize(9).fillColor(INK).text(q.currency === 'INR' ? 'GST extra as applicable' : 'Exclusive of taxes & duties', x + gtW - 210, ty2 + 30, { width: 184, align: 'right' });
     doc.font('Helvetica').fontSize(12).fillColor(INK).text(l, x + 26, ty2 + gtH - 36);
   }
 
   // ── 6. bill of quantities ──
-  // column widths fill the printable width: 1094.55 pt landscape, 745.89 pt portrait
-  const bw8 = P ? [30, 266, 40, 44, 80, 80, 103, 102.89] : [40, 470, 50, 60, 100, 100, 137, 137.55];
+  // column widths fill the printable width (W − 2M)
+  const bw8 = (P ? [28, 210, 36, 40, 70, 70, 88, 88] : [36, 371, 44, 50, 90, 90, 125, 125]).map((w, _i, a) => (w * (W - 2 * M)) / a.reduce((x, y) => x + y, 0));
   const bcols = ([
     { k: 'sr', l: 'Sr.', a: 'center' }, { k: 'd', l: 'Description', a: 'left' }, { k: 'u', l: 'Unit', a: 'center' }, { k: 'q', l: 'Qty', a: 'right' },
     { k: 'sRate', l: `Supply rate (${cur})`, a: 'right' }, { k: 'iRate', l: `Install rate (${cur})`, a: 'right' },
     { k: 'sAmt', l: `Supply amount (${cur})`, a: 'right' }, { k: 'iAmt', l: `Install amount (${cur})`, a: 'right' },
   ] as const).map((c, i) => ({ ...c, w: bw8[i] }));
   const bHead = (yy: number) => {
-    const hh = P ? 36 : 30, pad = P ? 4 : 6;
+    const hh = 32, pad = 4;
     doc.rect(M, yy, W - 2 * M, hh).fill(INK);
     let x = M;
-    for (const c of bcols) { doc.font('Helvetica-Bold').fontSize(P ? 7.5 : 8).fillColor('#FFFFFF').text(c.l, x + pad, yy + (P ? 6 : 10), { width: c.w - 2 * pad, align: c.a }); x += c.w; }
+    for (const c of bcols) { doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#FFFFFF').text(c.l, x + pad, yy + 6, { width: c.w - 2 * pad, align: c.a }); x += c.w; }
     return yy + hh;
   };
   y = bHead(newPage('Bill of Quantities', `Supply and installation rates per unit  |  ${q.currency === 'INR' ? 'INR, GST extra' : 'US$, exclusive of taxes & duties'}`));
@@ -384,11 +340,11 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
         sr: String(++sr), d: l.description, u: l.unit, q: String(Number(l.qty)), sRate: num(Number(l.supplyRate ?? l.rate)), iRate: num(Number(l.installRate ?? 0)),
         sAmt: num(Number(l.qty) * Number(l.supplyRate ?? l.rate)), iAmt: num(Number(l.qty) * Number(l.installRate ?? 0)),
       };
-      doc.font('Helvetica').fontSize(P ? 8 : 8.5);
+      doc.font('Helvetica').fontSize(8.5);
       const rh = Math.max(20, doc.heightOfString(vals.d, { width: bcols[1].w - 12 }) + 10);
       if (y + rh > H - 70) { y = bHead(newPage('Bill of Quantities (continued)', 'Supply and installation rates per unit')); }
       let x = M;
-      for (const c of bcols) { doc.font('Helvetica').fontSize(P ? 8 : 8.5).fillColor(INK).text(vals[c.k], x + 6, y + 6, { width: c.w - 12, align: c.a }); x += c.w; }
+      for (const c of bcols) { doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(vals[c.k], x + 6, y + 6, { width: c.w - 12, align: c.a }); x += c.w; }
       y += rh;
       doc.moveTo(M, y).lineTo(W - M, y).lineWidth(0.4).strokeColor(LINE).stroke();
     }
@@ -415,16 +371,13 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
   y = newPage('Assumptions & Exclusions', 'So that the scope is clear for everyone');
   const assumptions = [
     t ? `Quantities are worked out from the ${t.source.toLowerCase()} on takeoff ${t.number}${std ? ` and the ${std} design norms` : ''}. Final quantities follow the approved drawings and a site survey.` : 'Quantities are as listed in the bill of quantities.',
-    `Prices are valid until ${fmtDate(q.validUntil) || '30 days from the date of this proposal'}.`,
+    `Prices are valid until ${fmtDate(q.validUntil) || `${cfg.defaults.validityDays} days from the date of this proposal`}.`,
     q.currency === 'INR' ? 'Prices are in Indian Rupees. GST is extra as applicable.' : `Prices are in US$ at 1 US$ = INR ${Number(q.exchangeRate ?? 0).toLocaleString('en-IN')}, exclusive of local taxes, duties and freight.`,
     'Installation covers installing, testing and commissioning the equipment supplied under this proposal.',
     ...(q.paymentTerms?.length ? [`Payment: ${q.paymentTerms.map((p) => `${p.percent}% ${p.stage.toLowerCase()}`).join(', ')}.`] : []),
+    ...cfg.proposal.assumptions,
   ];
-  const exclusions = [
-    'Civil work, core cutting, false-ceiling opening and making good.', 'Raw power points, earthing and electrical work up to each device.',
-    'Scaffolding and access equipment for work above 4 m.', 'Statutory approvals and authority fees.', 'Internet connectivity and service provider charges.',
-    'Anything not listed in the bill of quantities.',
-  ];
+  const exclusions = cfg.proposal.exclusions;
   // side by side in landscape, stacked in portrait; each card is as tall as its list
   const hw = P ? W - 2 * M : (W - 2 * M - 22) / 2;
   const lists = [['What this proposal assumes', assumptions], ['Not covered in this proposal', exclusions]] as const;
@@ -458,7 +411,7 @@ export async function proposalPdf(id: string, layout: ProposalLayout = 'landscap
   doc.restore();
   if (img) doc.image(img, W / 2 - 120, H / 2 - 150, { fit: [240, 100], align: 'center' });
   doc.font('Helvetica-Bold').fontSize(40).fillColor(INK).text('Thank you', 0, H / 2 - 20, { width: W, align: 'center' });
-  doc.font('Helvetica').fontSize(12).fillColor(GREY).text('Integrated ELV  •  Security  •  Networks  •  Automation', 0, H / 2 + 34, { width: W, align: 'center' });
+  if (cfg.proposal.tagline) doc.font('Helvetica').fontSize(12).fillColor(GREY).text(cfg.proposal.tagline, 0, H / 2 + 34, { width: W, align: 'center' });
   const contact = [company.phone, company.email, company.website].filter(Boolean).join('   |   ');
   doc.font('Helvetica').fontSize(10).fillColor(INK).text(companyName, 0, H - 110, { width: W, align: 'center' });
   if (contact) doc.fontSize(9).fillColor(GREY).text(contact, 0, H - 92, { width: W, align: 'center' });

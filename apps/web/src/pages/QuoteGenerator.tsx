@@ -1,7 +1,7 @@
 /**
  * Quote generator. A takeoff: project setup (client or lead, project type, India / global, design standard, systems and brands),
  * floors and rooms from the survey, and the priced lines the quantity rules make from them → a project quotation and an
- * A3 proposal. Settings → Quantity rules holds the norms the counts come from.
+ * A4 proposal. Settings → Quantity rules holds the norms the counts come from.
  */
 import { AlertTriangle, Calculator, FileSignature, Plus, Save, Trash2, Wand2 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState } from 'react';
@@ -17,8 +17,9 @@ import { useAction, useGet, useItems, useListQuery, type Page } from '../lib/hoo
 import { PartyPicker } from './Sales';
 
 type Opt = { value: string; label: string };
-type SystemMeta = { code: string; name: string; categoryId: string | null; brands: { brand: string; items: number; orders: number }[] };
-type Meta = { projectTypes: Opt[]; regions: (Opt & { currency: string })[]; standards: Opt[]; roomTypes: (Opt & { area: number })[]; systems: SystemMeta[] };
+type SystemMeta = { code: string; name: string; categoryId: string | null; offered?: boolean; brands: { brand: string; items: number; orders: number }[] };
+type Meta = { projectTypes: Opt[]; regions: (Opt & { currency: string })[]; standards: Opt[]; roomTypes: (Opt & { area: number })[]; systems: SystemMeta[];
+  defaults?: { projectType: string; region: 'INDIA' | 'GLOBAL'; designStandard: string; usdRate: number | null } };
 type Room = { type: string; count: number; areaSqm: number | null; label?: string | null };
 type Floor = { name: string; entries: number; rooms: Room[] };
 type Line = {
@@ -92,6 +93,12 @@ export function TakeoffEditor() {
     });
     setPartyKind(t.clientId ? 'client' : 'lead');
   }, [existing.data]);
+  // a new takeoff starts from the defaults in Settings → Quote Generator
+  useEffect(() => {
+    const d = meta.data?.defaults;
+    if (id || !d) return;
+    setF((x) => ({ ...x, projectType: d.projectType, region: d.region, designStandard: d.designStandard, exchangeRate: x.exchangeRate ?? d.usdRate }));
+  }, [id, meta.data]);
 
   const set = (p: Partial<Form>) => setF((x) => ({ ...x, ...p }));
   const currency = f.region === 'GLOBAL' ? 'USD' : 'INR';
@@ -181,7 +188,7 @@ export function TakeoffEditor() {
         <div className="mt-4">
           <span className="label">Systems and brands</span>
           <div className="grid gap-2 md:grid-cols-3">
-            {meta.data.systems.map((s) => {
+            {meta.data.systems.filter((s) => s.offered !== false || f.systems.includes(s.code)).map((s) => {
               const on = f.systems.includes(s.code);
               return (
                 <div key={s.code} className={cx('rounded-md border p-2', on ? 'border-brand-300 bg-brand-50/40' : 'border-slate-200')}>
@@ -384,5 +391,105 @@ function RuleModal({ rule, meta, onClose }: { rule: Partial<Rule>; meta: Meta; o
       </div>
       <Field className="mt-3" label="Notes"><Textarea value={r.notes ?? ''} onChange={(e) => set({ notes: e.target.value })} /></Field>
     </Modal>
+  );
+}
+
+// ───────── Settings → Quote Generator ─────────
+
+type SysText = { lead: string; points: string[] };
+type GenCfg = {
+  defaults: { projectType: string; region: 'INDIA' | 'GLOBAL'; designStandard: string; layout: 'landscape' | 'portrait'; usdRate: number | null; validityDays: number };
+  systems: string[];
+  roomTypes: { value: string; label: string; area: number }[];
+  proposal: { tagline: string; closing: string; systemText: Record<string, SysText>; assumptions: string[]; exclusions: string[] };
+  standardRoomTypes: { value: string; label: string; area: number }[];
+  standardSystemText: Record<string, SysText>;
+  standardExclusions: string[];
+};
+/** one entry per line in a text box */
+const toLines = (v: string) => v.split('\n').map((x) => x.trim()).filter(Boolean);
+
+export function QuoteGeneratorSettingsPage() {
+  const { can } = useAuth();
+  const edit = can('settings:edit');
+  const cfg = useGet<GenCfg>('/settings/quote-generator');
+  const meta = useMeta();
+  const [d, setD] = useState<GenCfg | null>(null);
+  const [sys, setSys] = useState('CCTV');
+  useEffect(() => { if (cfg.data) setD(cfg.data); }, [cfg.data]);
+  const save = useAction(() => api('/settings/quote-generator', { method: 'PUT', body: { defaults: d!.defaults, systems: d!.systems, roomTypes: d!.roomTypes, proposal: d!.proposal } }),
+    { success: 'Quote generator settings saved', invalidate: [['/settings/quote-generator'], ['/estimation/meta']] });
+  if (!d || !meta.data) return <Spinner />;
+  const all = meta.data.systems;
+  const setDef = (p: Partial<GenCfg['defaults']>) => setD({ ...d, defaults: { ...d.defaults, ...p } });
+  const setProp = (p: Partial<GenCfg['proposal']>) => setD({ ...d, proposal: { ...d.proposal, ...p } });
+  const text = d.proposal.systemText[sys] ?? { lead: '', points: [] };
+  const setText = (p: Partial<SysText>) => setProp({ systemText: { ...d.proposal.systemText, [sys]: { ...text, ...p } } });
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Quote generator settings" subtitle="Defaults for new takeoffs, the systems offered, room types and the proposal's wording. Quantity norms are under Quantity Rules."
+        actions={<>
+          <Link to="/settings/quantity-rules"><Button>Quantity rules</Button></Link>
+          {edit && <Button variant="primary" loading={save.isPending} onClick={() => save.mutate(undefined)}>Save</Button>}
+        </>} />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card title="Defaults for a new takeoff">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Project type"><Select disabled={!edit} value={d.defaults.projectType} onChange={(e) => setDef({ projectType: e.target.value })} options={meta.data.projectTypes} /></Field>
+            <Field label="Region"><Select disabled={!edit} value={d.defaults.region} onChange={(e) => setDef({ region: e.target.value as 'INDIA' | 'GLOBAL' })} options={meta.data.regions} /></Field>
+            <Field label="Design standard"><Select disabled={!edit} value={d.defaults.designStandard} onChange={(e) => setDef({ designStandard: e.target.value })} options={meta.data.standards} /></Field>
+            <Field label="Exchange rate for global projects (₹ per US$)" hint="Filled in on new global takeoffs; can be changed there"><Input type="number" step="0.01" min={0} disabled={!edit} value={d.defaults.usdRate ?? ''} onChange={(e) => setDef({ usdRate: e.target.value ? Number(e.target.value) : null })} /></Field>
+            <Field label="Proposal layout" hint="A4. Users can still switch it beside the proposal button"><Select disabled={!edit} value={d.defaults.layout} onChange={(e) => setDef({ layout: e.target.value as 'landscape' | 'portrait' })} options={[{ value: 'landscape', label: 'A4 landscape' }, { value: 'portrait', label: 'A4 portrait' }]} /></Field>
+            <Field label="Quotation validity (days)"><Input type="number" min={1} max={365} disabled={!edit} value={d.defaults.validityDays} onChange={(e) => setDef({ validityDays: Number(e.target.value) })} /></Field>
+          </div>
+        </Card>
+        <Card title="Systems offered" actions={edit && <Button size="sm" onClick={() => setD({ ...d, systems: all.map((s) => s.code) })}>All 15</Button>}>
+          <div className="grid gap-1.5 sm:grid-cols-2">
+            {all.map((s) => (
+              <label key={s.code} className="flex items-center gap-2 text-sm">
+                <input type="checkbox" disabled={!edit} checked={d.systems.includes(s.code)} onChange={(e) => setD({ ...d, systems: e.target.checked ? [...d.systems, s.code] : d.systems.filter((x) => x !== s.code) })} /> {s.name}
+              </label>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-slate-500">Only ticked systems appear on the takeoff screen.</p>
+        </Card>
+        <Card title="Room types and typical areas" actions={edit && <div className="flex gap-2">
+          <Button size="sm" onClick={() => setD({ ...d, roomTypes: d.standardRoomTypes })}>Reset</Button>
+          <Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => setD({ ...d, roomTypes: [...d.roomTypes, { value: '', label: '', area: 20 }] })}>Add room type</Button>
+        </div>}>
+          <p className="mb-2 text-xs text-slate-500">The area is used when a surveyor leaves a room's area blank. Quantity rules pick room types by name.</p>
+          <div className="max-h-[420px] space-y-1 overflow-y-auto pr-1">
+            {d.roomTypes.map((r, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <Input className="flex-1" disabled={!edit} placeholder="e.g. Server room" value={r.label} onChange={(e) => setD({ ...d, roomTypes: d.roomTypes.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
+                <Input type="number" min={1} disabled={!edit} className="w-24 text-right" value={r.area} onChange={(e) => setD({ ...d, roomTypes: d.roomTypes.map((x, j) => (j === i ? { ...x, area: Number(e.target.value) } : x)) })} />
+                <span className="w-8 text-xs text-slate-500">m²</span>
+                {edit && <button type="button" className="text-slate-400 hover:text-red-600" onClick={() => setD({ ...d, roomTypes: d.roomTypes.filter((_, j) => j !== i) })}><Trash2 className="size-4" /></button>}
+              </div>
+            ))}
+          </div>
+        </Card>
+        <Card title="Proposal wording by system" actions={edit && <Button size="sm" onClick={() => setProp({ systemText: { ...d.proposal.systemText, [sys]: d.standardSystemText[sys] } })}>Reset this system</Button>}>
+          <Select className="mb-3" value={sys} onChange={(e) => setSys(e.target.value)} options={all.map((s) => ({ value: s.code, label: s.name }))} />
+          <Field label="Cover letter sentence"><Textarea rows={2} disabled={!edit} value={text.lead} onChange={(e) => setText({ lead: e.target.value })} /></Field>
+          <Field className="mt-3" label="Design considerations (one point per line)" hint="{standard} is replaced by the design standard, e.g. EN 54">
+            <Textarea rows={7} disabled={!edit} value={text.points.join('\n')} onChange={(e) => setText({ points: e.target.value.split('\n') })} onBlur={(e) => setText({ points: toLines(e.target.value) })} />
+          </Field>
+        </Card>
+        <Card title="Assumptions and exclusions">
+          <Field label="Extra assumptions (one per line)" hint="Added after the standard ones: quantities basis, validity, currency and installation scope">
+            <Textarea rows={4} disabled={!edit} value={d.proposal.assumptions.join('\n')} onChange={(e) => setProp({ assumptions: e.target.value.split('\n') })} onBlur={(e) => setProp({ assumptions: toLines(e.target.value) })} />
+          </Field>
+          <Field className="mt-3" label="Exclusions (one per line)">
+            <Textarea rows={7} disabled={!edit} value={d.proposal.exclusions.join('\n')} onChange={(e) => setProp({ exclusions: e.target.value.split('\n') })} onBlur={(e) => setProp({ exclusions: toLines(e.target.value) })} />
+          </Field>
+          {edit && <Button size="sm" className="mt-2" onClick={() => setProp({ exclusions: d.standardExclusions })}>Reset exclusions</Button>}
+        </Card>
+        <Card title="Cover letter and closing page">
+          <Field label="Closing paragraph of the cover letter"><Textarea rows={3} disabled={!edit} value={d.proposal.closing} onChange={(e) => setProp({ closing: e.target.value })} /></Field>
+          <Field className="mt-3" label="Tagline on the thank-you page"><Input disabled={!edit} value={d.proposal.tagline} onChange={(e) => setProp({ tagline: e.target.value })} /></Field>
+        </Card>
+      </div>
+    </div>
   );
 }

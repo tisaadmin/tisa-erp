@@ -173,7 +173,7 @@ export const PROJECT_LEVEL = 'Common';
 type Acc = { system: string; component: string; unit: string; floors: Map<string, number>; project: number; ruleIds: string[]; itemId: string | null; order: number };
 
 /** Quantities per component, floor by floor (unpriced). */
-export function countTakeoff(p: { floors: TakeoffFloor[]; systems: string[]; projectType: string; standard: string }, allRules: Rule[]) {
+export function countTakeoff(p: { floors: TakeoffFloor[]; systems: string[]; projectType: string; standard: string; roomAreas?: Record<string, number> }, allRules: Rule[]) {
   const rules = allRules
     .filter((r) => r.active && p.systems.includes(r.system) && (!r.projectTypes.length || r.projectTypes.includes(p.projectType)) && (!r.standards.length || r.standards.includes(p.standard)))
     .sort((a, b) => a.sortOrder - b.sortOrder);
@@ -187,7 +187,7 @@ export function countTakeoff(p: { floors: TakeoffFloor[]; systems: string[]; pro
     return a;
   };
   const addF = (a: Acc, floor: string, n: number) => { if (n > 0) a.floors.set(floor, (a.floors.get(floor) ?? 0) + n); };
-  const area = (room: { type: string; areaSqm?: number | null }) => (room.areaSqm && room.areaSqm > 0 ? room.areaSqm : ROOM_AREA.get(room.type) ?? 20);
+  const area = (room: { type: string; areaSqm?: number | null }) => (room.areaSqm && room.areaSqm > 0 ? room.areaSqm : p.roomAreas?.[room.type] ?? ROOM_AREA.get(room.type) ?? 20);
   const matches = (r: Rule, type: string) => !r.roomTypes.length || r.roomTypes.includes(type);
   const perArea = (r: Rule) => (Number(r.perArea) > 0 ? Number(r.perArea) : 0);
 
@@ -284,10 +284,12 @@ const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 export async function buildTakeoff(db: DbOrTx, t: {
   floors: TakeoffFloor[]; systems: string[]; projectType: string; designStandard: string; brands: Record<string, string>;
   currency: string; exchangeRate: number | null; lines?: TakeoffLine[];
+  /** typical area per room type (Settings → Quote Generator), used when a room has no area */
+  roomAreas?: Record<string, number>;
 }) {
   await ensureDefaultRules(db);
   const rules = await db.select().from(estimationRules).where(eq(estimationRules.active, true));
-  const counted = countTakeoff({ floors: t.floors, systems: t.systems, projectType: t.projectType, standard: t.designStandard }, rules);
+  const counted = countTakeoff({ floors: t.floors, systems: t.systems, projectType: t.projectType, standard: t.designStandard, roomAreas: t.roomAreas }, rules);
   const catIds = await systemCategoryIds(db);
   const ruleItemIds = counted.map((c) => c.itemId).filter((x): x is string => !!x);
   const cats = [...new Set(t.systems.map((s) => catIds.get(s)).filter((x): x is string => !!x))];

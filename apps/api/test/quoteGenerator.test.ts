@@ -187,7 +187,7 @@ test('global project: quoted in US$ at the exchange rate, without GST', async ()
   ctx.usdQuote = q;
 });
 
-test('proposal PDF: A3 proposal in the standard format', async () => {
+test('proposal PDF: A4 proposal in the standard format', async () => {
   for (const q of [ctx.quote, ctx.usdQuote]) {
     const r = await call('sales', 'GET', `/quotations/${q.id}/proposal`);
     assert.equal(r.status, 200, JSON.stringify(r.status === 200 ? '' : Buffer.from(r.data).toString()));
@@ -196,16 +196,47 @@ test('proposal PDF: A3 proposal in the standard format', async () => {
     assert.equal(head, '%PDF-');
     assert.ok(r.data.byteLength > 20_000);
   }
-  // portrait option: same proposal on A3 portrait pages (A3 is 841.89 × 1190.55 pt)
+  // portrait option: same proposal on A4 portrait pages (A4 is 595.28 × 841.89 pt)
   const p = await call('sales', 'GET', `/quotations/${ctx.quote.id}/proposal?layout=portrait`);
   assert.equal(p.status, 200);
-  assert.match(Buffer.from(p.data).toString('latin1'), /MediaBox \[0 0 841\.89 1190\.55\]/);
+  assert.match(Buffer.from(p.data).toString('latin1'), /MediaBox \[0 0 595\.28 841\.89\]/);
   const l = await call('sales', 'GET', `/quotations/${ctx.quote.id}/proposal`);
-  assert.match(Buffer.from(l.data).toString('latin1'), /MediaBox \[0 0 1190\.55 841\.89\]/);
+  assert.match(Buffer.from(l.data).toString('latin1'), /MediaBox \[0 0 841\.89 595\.28\]/);
 });
 
 test('takeoff list, and a quoted takeoff cannot be deleted', async () => {
   const list = await ok('sales', 'GET', '/takeoffs?search=Apex');
   assert.ok(list.data.some((x: any) => x.id === ctx.takeoff.id && x.quotation));
   assert.equal((await call('admin', 'DELETE', `/takeoffs/${ctx.takeoff.id}`)).status, 400);
+});
+
+test('settings: quote generator defaults, systems offered, room areas and proposal wording are kept in the ERP', async () => {
+  const cfg = await ok('sales', 'GET', '/settings/quote-generator');
+  assert.equal(cfg.defaults.layout, 'landscape');
+  assert.equal(cfg.systems.length, 15);
+  assert.ok(cfg.proposal.systemText.FA.points.some((p: string) => p.includes('{standard}')));
+  const body = {
+    defaults: { ...cfg.defaults, projectType: 'COMMERCIAL', designStandard: 'UL', layout: 'portrait', usdRate: 84.5 },
+    systems: ['CCTV', 'FA', 'PDN'],
+    roomTypes: [...cfg.roomTypes.map((r: any) => (r.value === 'BEDROOM' ? { ...r, area: 200 } : r)), { value: '', label: 'Server room', area: 30 }],
+    proposal: { ...cfg.proposal, exclusions: ['Nothing beyond the BOQ.'], assumptions: ['Night work is not included.'] },
+  };
+  assert.equal((await call('sales', 'PUT', '/settings/quote-generator', body)).status, 403, 'only settings:edit');
+  const saved = await ok('admin', 'PUT', '/settings/quote-generator', body);
+  assert.equal(saved.defaults.layout, 'portrait');
+  assert.ok(saved.roomTypes.some((r: any) => r.value === 'SERVER_ROOM' && r.area === 30), 'new room type gets a key from its name');
+  const meta = await ok('sales', 'GET', '/estimation/meta');
+  assert.equal(meta.defaults.designStandard, 'UL');
+  assert.deepEqual(meta.systems.filter((s: any) => s.offered).map((s: any) => s.code).sort(), ['CCTV', 'FA', 'PDN']);
+  // a bedroom with no area now counts as 200 m²: UL smoke spacing 84 m² → 3 detectors
+  const t = await ok('sales', 'POST', '/takeoffs', {
+    clientId: ctx.client.id, subject: 'Settings check', projectType: 'VILLA', region: 'INDIA', designStandard: 'UL', systems: ['FA'], brands: {},
+    floors: [{ name: 'Ground Floor', entries: 0, rooms: [{ type: 'BEDROOM', count: 1 }] }], calculate: true,
+  });
+  assert.equal(t.lines.find((l: any) => l.component === 'Addressable smoke detector').qty, 3);
+  // the proposal follows the default layout (portrait) when none is asked for
+  const p = await call('sales', 'GET', `/quotations/${ctx.quote.id}/proposal`);
+  assert.match(Buffer.from(p.data).toString('latin1'), /MediaBox \[0 0 595\.28 841\.89\]/);
+  await ok('admin', 'DELETE', `/takeoffs/${t.id}`);
+  await ok('admin', 'PUT', '/settings/quote-generator', { ...cfg, roomTypes: cfg.standardRoomTypes, proposal: { ...cfg.proposal } });
 });
