@@ -1,7 +1,7 @@
 /**
  * Proposal PDF for quote-generator quotations: an A4 document, landscape or portrait, in the format of the PT Villa Nairobi ELV proposal,
  * carrying the Tisa logo — cover, cover letter, contents and floor snapshot, design considerations, commercial estimate,
- * bill of quantities, assumptions and exclusions, and a thank-you page. Layout drawings join it in a later phase.
+ * bill of quantities, assumptions and exclusions, and a thank-you page. Layout drawings follow, with each device shown by its symbol.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +9,7 @@ import PDFDocument from 'pdfkit';
 import { asc, eq, inArray } from 'drizzle-orm';
 import { db } from '../db';
 import { attachments, estimationRules, quotationItems, quotations, takeoffs, type TakeoffLayout, type TakeoffLine } from '../db/schema';
+import { deviceIcon } from '../lib/deviceIcons';
 import { absPath } from '../lib/files';
 import { fmtDate } from '../lib/dates';
 import { notFound } from '../lib/http';
@@ -320,12 +321,27 @@ export async function proposalPdf(id: string, layoutIn?: ProposalLayout) {
     const iw = f.layout.width * sc, ih = f.layout.height * sc, ix = areaX + (areaW - iw) / 2, iy = areaY;
     doc.rect(ix - 1, iy - 1, iw + 2, ih + 2).lineWidth(0.5).strokeColor(LINE).stroke();
     doc.image(img, ix, iy, { width: iw, height: ih });
+    // a device: its symbol in a round badge in the system's colour, or a numbered dot when it has no symbol
+    const badge = (system: string, component: string, n: number, cx: number, cy: number, r: number) => {
+      const col = SYS_COLOR[system] ?? ORANGE, ic = deviceIcon(system, component);
+      if (!ic) {
+        doc.circle(cx, cy, r).lineWidth(Math.max(0.6, r / 8)).fillAndStroke(col, '#FFFFFF');
+        doc.font('Helvetica-Bold').fontSize(r * 1.1).fillColor('#FFFFFF').text(String(n), cx - r, cy - r * 0.55, { width: 2 * r, align: 'center', lineBreak: false });
+        return;
+      }
+      doc.circle(cx, cy, r).lineWidth(r / 8).fillAndStroke('#FFFFFF', col);
+      doc.save();
+      doc.translate(cx - r, cy - r).scale(r / 12);
+      for (const p of ic.parts) {
+        if (p.fill) doc.path(p.d).fill(col);
+        else doc.path(p.d).lineWidth(1.7).lineCap('round').lineJoin('round').stroke(col);
+      }
+      doc.restore();
+    };
     const r = Math.max(5, Math.min(9, iw / 120));
     for (const m of f.layout.marks) {
       const k = kinds.find((x) => x.system === m.system && x.component === m.component)!;
-      const cxm = ix + m.x * iw, cym = iy + m.y * ih;
-      doc.circle(cxm, cym, r).fillOpacity(0.9).fillAndStroke(SYS_COLOR[m.system] ?? ORANGE, '#FFFFFF');
-      doc.fillOpacity(1).font('Helvetica-Bold').fontSize(r * 1.1).fillColor('#FFFFFF').text(String(k.n), cxm - r, cym - r * 0.55, { width: 2 * r, align: 'center', lineBreak: false });
+      badge(m.system, m.component, k.n, ix + m.x * iw, iy + m.y * ih, r);
     }
     let ly = P ? iy + ih + 24 : top;
     const lx = P ? M : W - M - legendW;
@@ -336,8 +352,7 @@ export async function proposalPdf(id: string, layoutIn?: ProposalLayout) {
       const col = P ? i % 2 : 0, row = P ? Math.floor(i / 2) : i;
       const x = lx + col * (legendW / 2), yy = ly + row * 18;
       if (yy > H - 60) return;
-      doc.circle(x + 7, yy + 5, 6).fill(SYS_COLOR[k.system] ?? ORANGE);
-      doc.font('Helvetica-Bold').fontSize(7).fillColor('#FFFFFF').text(String(k.n), x + 1, yy + 2, { width: 12, align: 'center', lineBreak: false });
+      badge(k.system, k.component, k.n, x + 7, yy + 5, 7);
       doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(`${k.component}  ×${k.count}`, x + 18, yy + 1, { width: (P ? legendW / 2 : legendW) - 22, height: 12, ellipsis: true, lineBreak: false });
     });
   }

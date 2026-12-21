@@ -8,6 +8,7 @@ import { MousePointerClick, Trash2, Upload, Wand2 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { api, fileUrl } from '../lib/api';
+import { deviceIcon } from '../lib/deviceIcons';
 import { Badge, Button, Input, Select, cx } from './ui';
 
 type P = { x: number; y: number };
@@ -23,6 +24,21 @@ type Dxf = { fileName: string; units: string; bbox: { minX: number; minY: number
 
 export const SYS_COLOR: Record<string, string> = { CCTV: '#1F6FB2', FA: '#D33A2C', PA: '#7B4FB5', ACS: '#2E8B57', PDN: '#0F8C8C', NET: '#E8791E', BMS: '#6B6B6B', PHY: '#8B5A2B', TEL: '#C2185B', AV: '#5C6BC0', LC: '#C9A400', FF: '#B71C1C', GSS: '#00897B', WLD: '#0277BD', RRS: '#795548' };
 const WIDTH = 2000;
+
+/** A device on the drawing: its symbol in a round badge in the system's colour (a numbered dot when it has no symbol). */
+export function DeviceBadge({ system, component, n, size = 22 }: { system: string; component: string; n: number; size?: number }) {
+  const col = SYS_COLOR[system] ?? '#E8791E';
+  const ic = deviceIcon(system, component);
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className="block drop-shadow">
+      <circle cx="12" cy="12" r="11" fill={ic ? '#FFFFFF' : col} stroke={ic ? col : '#FFFFFF'} strokeWidth="1.5" />
+      {ic ? ic.parts.map((p, i) => (p.fill
+        ? <path key={i} d={p.d} fill={col} />
+        : <path key={i} d={p.d} fill="none" stroke={col} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />))
+        : <text x="12" y="16" textAnchor="middle" fontSize="11" fontWeight="700" fill="#FFFFFF" fontFamily="Helvetica, Arial, sans-serif">{n}</text>}
+    </svg>
+  );
+}
 
 const toBlob = (c: HTMLCanvasElement) => new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Could not draw the layout'))), 'image/jpeg', 0.9));
 async function uploadImage(c: HTMLCanvasElement, name: string) {
@@ -314,8 +330,9 @@ export function LayoutPanel({ floorName, layout, systems, sysMeta, ctx, rooms, o
           <img src={fileUrl(layout.imageId)} alt={layout.fileName} className="block h-full w-full select-none" draggable={false} />
           {layout.marks.map((mk, i) => (
             <button key={i} type="button" title={`${mk.component}: click to remove`} onClick={(e) => { e.stopPropagation(); removeMark(i); }}
-              className="absolute flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white text-[10px] font-bold text-white shadow"
-              style={{ left: `${mk.x * 100}%`, top: `${mk.y * 100}%`, background: SYS_COLOR[mk.system] ?? '#E8791E' }}>{numberOf(mk)}</button>
+              className="absolute -translate-x-1/2 -translate-y-1/2" style={{ left: `${mk.x * 100}%`, top: `${mk.y * 100}%` }}>
+              <DeviceBadge system={mk.system} component={mk.component} n={numberOf(mk)} />
+            </button>
           ))}
         </div>
       </div>
@@ -323,7 +340,7 @@ export function LayoutPanel({ floorName, layout, systems, sysMeta, ctx, rooms, o
         <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-100 p-2 text-xs">
           {counts.map((c) => (
             <span key={`${c.system}|${c.component}`} className="inline-flex items-center gap-1">
-              <span className="inline-flex size-4 items-center justify-center rounded-full text-[9px] font-bold text-white" style={{ background: SYS_COLOR[c.system] ?? '#E8791E' }}>{c.n}</span>
+              <DeviceBadge system={c.system} component={c.component} n={c.n} size={18} />
               {c.component} <b>×{c.count}</b>
             </span>
           ))}
