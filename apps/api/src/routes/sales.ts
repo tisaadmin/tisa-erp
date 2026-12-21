@@ -19,6 +19,7 @@ import { orderBillingStatus, STAGES, validateTerms } from '../services/billing';
 import type { MilestoneStage } from '../db/schema';
 import { getCompany, resolvePlaceOfSupply } from '../services/company';
 import { challanPdf, orderPdf, quotationPdf } from '../services/documents';
+import { proposalPdf } from '../services/proposal';
 import { boqFields, lineSchema, priceLines } from '../services/lines';
 import { postStock } from '../services/stock';
 import { absorbOrders, autoAccessoryLines, mergeOrders, PreviewRollback } from '../services/orderMerge';
@@ -410,6 +411,12 @@ function splitTerms(l: { supplyRate: number | null; installRate: number | null }
   const p = (100 * s) / (s + i);
   return [{ stage: 'DELIVERY' as const, percent: p }, { stage: 'INSTALLATION' as const, percent: 100 - p }];
 }
+
+/** The A3 proposal (quote generator format, Tisa branding) for a quotation. */
+r.get('/quotations/:id/proposal', requirePerm('quotations:view'), async (req, res) => {
+  const { doc, filename } = await proposalPdf(req.params.id);
+  await sendPdf(res, doc, filename, req.query.download === '1');
+});
 
 r.get('/quotations/:id/pdf', requirePerm('quotations:view'), async (req, res) => {
   const { doc, filename } = await quotationPdf(req.params.id);

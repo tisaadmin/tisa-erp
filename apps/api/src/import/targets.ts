@@ -58,6 +58,7 @@ export const TARGETS: Record<ImportKind, Target[]> = {
     { key: 'tax3', label: 'Tax 3 %', synonyms: ['tax3'] },
     { key: 'salePrice', label: 'Sale price', synonyms: ['salesprice', 'saleprice', 'sellingprice', 'rate', 'mrp', 'price'] },
     { key: 'purchasePrice', label: 'Purchase price', synonyms: ['purchaseprice', 'costprice', 'cost', 'buyprice'] },
+    { key: 'installPrice', label: 'Installation rate', synonyms: ['installationrate', 'installrate', 'installationprice', 'installationcharges'] },
     { key: 'stock', label: 'Stock on hand', synonyms: ['salescurrentstock', 'currentstock', 'stock', 'closingstock', 'qty', 'quantity', 'onhand'] },
     { key: 'reorderLevel', label: 'Reorder level', synonyms: ['stockalertqty', 'reorderlevel', 'minstock', 'minimumstock', 'reorderqty'] },
     { key: 'location', label: 'Store location / rack', synonyms: ['productlocation', 'location', 'rack', 'bin', 'storelocation'] },

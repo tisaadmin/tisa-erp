@@ -227,6 +227,8 @@ const itemSchema = z.object({
   categoryId: z.string(), brand: opt, model: opt, description: opt, hsnSac: opt, unit: z.string().default('Nos'),
   gstRate: z.coerce.number().refine((n) => [0, 0.25, 3, 5, 12, 18, 28, 40].includes(n), 'GST rate must be 0, 0.25, 3, 5, 12, 18, 28 or 40').default(18),
   purchasePrice: z.coerce.number().min(0).default(0), salePrice: z.coerce.number().min(0).default(0),
+  /** installation rate per unit, used by the quote generator */
+  installPrice: z.coerce.number().min(0).default(0),
   reorderLevel: z.coerce.number().min(0).default(0), trackStock: z.boolean().optional(), warrantyMonths: z.coerce.number().int().nullish(),
   subCategory: opt, location: opt, active: z.boolean().default(true), customFields: z.record(z.string(), z.unknown()).optional(),
   /** "This is a different item" — needed to save when similar items exist (with a reason, kept in the audit log). */
@@ -244,7 +246,7 @@ r.get('/items/stock', requirePerm('items:view'), async (req, res) => {
   const categoryId = typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined;
   const rows = await db.select({
     id: items.id, sku: items.sku, name: items.name, type: items.type, brand: items.brand, model: items.model, unit: items.unit,
-    categoryId: items.categoryId, category: systemCategories.name, salePrice: items.salePrice, purchasePrice: items.purchasePrice,
+    categoryId: items.categoryId, category: systemCategories.name, salePrice: items.salePrice, installPrice: items.installPrice, purchasePrice: items.purchasePrice,
     gstRate: items.gstRate, hsnSac: items.hsnSac, reorderLevel: items.reorderLevel, trackStock: items.trackStock,
     subCategory: items.subCategory, location: items.location,
     onHand: sql<number>`coalesce(sum(${stockMovements.qty}), 0)::float`,

@@ -267,6 +267,10 @@ export const leads = pgTable('leads', {
   lostReason: text(),
   notes: text(),
   convertedClientId: text().references(() => clients.id),
+  /** quote generator: VILLA, RESIDENTIAL, COMMERCIAL, HOSPITALITY, HEALTHCARE, DATA_CENTRE */
+  projectType: text(),
+  /** INDIA (INR) or GLOBAL (US$) */
+  region: text(),
   customFields: jsonb().$type<Record<string, unknown>>().notNull().default({}),
   externalRef: text(), // id in the system this record was imported from (e.g. FFH ERP)
   createdAt: createdAt(),
@@ -304,6 +308,8 @@ export const items = pgTable('items', {
   gstRate: pct().notNull().default(18),
   purchasePrice: money().notNull().default(0),
   salePrice: money().notNull().default(0),
+  /** installation rate per unit (quote generator: supply = sale price, installation = this) */
+  installPrice: money().notNull().default(0),
   reorderLevel: qty().notNull().default(0),
   trackStock: boolean().notNull().default(true),
   warrantyMonths: integer(),
@@ -394,6 +400,11 @@ export const quotations = pgTable('quotations', {
   systems: jsonb().$type<QuoteSystem[]>(),
   /** printing lines that have supply and installation rates: SPLIT = both columns, COMBINED = one unit rate */
   rateDisplay: text().notNull().default('SPLIT'),
+  /** quote generator: project type, region (INDIA / GLOBAL), design standard (EN54, UL, FM, LPCB) and the takeoff it was made from */
+  projectType: text(),
+  region: text(),
+  designStandard: text(),
+  takeoffId: text(),
 });
 
 export const quotationItems = pgTable('quotation_items', {
@@ -433,6 +444,87 @@ export type QuoteCosting = {
   maintenance?: { visits: number; duration: 'FULL' | 'HALF'; people: number; role: string; label: string; dayRate: number } | null;
   other?: { label: string; amount: number }[];
 };
+
+// ───────────────────────────── Quote generator ─────────────────────────────
+
+/** How a rule counts: per room, per m² of rooms, per floor, per m² of a floor, per entry / exit, once per project, or per unit of other components. */
+export type RuleBasis = 'ROOM' | 'AREA' | 'FLOOR' | 'FLOOR_AREA' | 'ENTRY' | 'PROJECT' | 'COMPONENT';
+
+/**
+ * Quantity rules: turn a project's floors and rooms into device quantities for one system (a system category code).
+ * Empty projectTypes / standards / roomTypes = applies to all.
+ */
+export const estimationRules = pgTable('estimation_rules', {
+  id: id(),
+  /** system category code (FA, CCTV, PA …) */
+  system: text().notNull(),
+  /** what is counted, e.g. "Smoke detector" — lines with the same component add up */
+  component: text().notNull(),
+  unit: text().notNull().default('Nos'),
+  projectTypes: text().array().notNull().default([]),
+  standards: text().array().notNull().default([]),
+  basis: text().$type<RuleBasis>().notNull(),
+  roomTypes: text().array().notNull().default([]),
+  /** AREA / FLOOR_AREA: m² covered by one unit */
+  perArea: numeric({ precision: 10, scale: 2, mode: 'number' }),
+  /** units per room / floor / entry / project, or per unit of the components named in ofComponents */
+  qty: numeric({ precision: 10, scale: 4, mode: 'number' }).notNull().default(1),
+  /** COMPONENT basis: the components this one follows (e.g. NVR per camera) */
+  ofComponents: text().array().notNull().default([]),
+  /** AREA basis: at least this many in each room */
+  minPerRoom: integer().notNull().default(0),
+  /** item used for this component when the brand chosen has no better match */
+  itemId: text().references(() => items.id),
+  sortOrder: integer().notNull().default(0),
+  active: boolean().notNull().default(true),
+  notes: text(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [index().on(t.system)]);
+
+export type TakeoffRoom = { type: string; count: number; areaSqm?: number | null; label?: string | null };
+export type TakeoffFloor = { name: string; entries: number; rooms: TakeoffRoom[] };
+export type TakeoffLine = {
+  key: string; system: string; component: string; description: string; unit: string; itemId: string | null; brand?: string | null;
+  qty: number; breakup: Record<string, number> | null;
+  /** in the takeoff's currency */
+  supplyRate: number; installRate: number;
+  /** purchase cost, ₹ */
+  costRate: number | null;
+  ruleIds: string[];
+  /** added by hand (kept on recalculation) / item or rates changed by hand (kept when the component comes out again) */
+  manual?: boolean; edited?: boolean; flags?: string[];
+};
+
+/** A quote generator job: project setup + quantities (from a survey, a layout or a BOQ) → priced lines → a quotation. */
+export const takeoffs = pgTable('takeoffs', {
+  id: id(),
+  number: text().notNull().unique(),
+  /** SURVEY | LAYOUT | BOQ */
+  source: text().notNull().default('SURVEY'),
+  /** DRAFT | QUOTED */
+  status: text().notNull().default('DRAFT'),
+  clientId: text().references(() => clients.id),
+  leadId: text().references(() => leads.id),
+  siteId: text().references(() => sites.id),
+  subject: text(),
+  projectType: text().notNull(),
+  region: text().notNull().default('INDIA'),
+  designStandard: text().notNull().default('EN54'),
+  currency: text().notNull().default('INR'),
+  /** INR per US$ for a global project */
+  exchangeRate: numeric({ precision: 12, scale: 4, mode: 'number' }),
+  systems: text().array().notNull().default([]),
+  /** preferred brand per system code */
+  brands: jsonb().$type<Record<string, string>>().notNull().default({}),
+  floors: jsonb().$type<TakeoffFloor[]>().notNull().default([]),
+  lines: jsonb().$type<TakeoffLine[]>().notNull().default([]),
+  quotationId: text(),
+  notes: text(),
+  createdById: text(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
 
 export type SourceData = {
   system: string; soNumber: string; title?: string | null; owner?: string | null; allocatedTo?: string | null;
@@ -1283,6 +1375,11 @@ export const quotationsRel = relations(quotations, ({ one, many }) => ({
   lead: one(leads, { fields: [quotations.leadId], references: [leads.id] }),
   site: one(sites, { fields: [quotations.siteId], references: [sites.id] }),
   items: many(quotationItems),
+}));
+export const takeoffsRel = relations(takeoffs, ({ one }) => ({
+  client: one(clients, { fields: [takeoffs.clientId], references: [clients.id] }),
+  lead: one(leads, { fields: [takeoffs.leadId], references: [leads.id] }),
+  site: one(sites, { fields: [takeoffs.siteId], references: [sites.id] }),
 }));
 export const quotationItemsRel = relations(quotationItems, ({ one }) => ({ quotation: one(quotations, { fields: [quotationItems.quotationId], references: [quotations.id] }) }));
 

@@ -16,6 +16,8 @@ const CATEGORIES = [
   ['CCTV', 'CCTV'], ['Fire Alarm', 'FA'], ['Fire Fighting', 'FF'], ['Video Door Phones', 'VDP'], ['Networking', 'NET'],
   ['Building Management Systems', 'BMS'], ['Access Control Systems', 'ACS'], ['Physical Security', 'PHY'], ['Intrusion Alarm', 'IAS'],
   ['Public Address', 'PA'], ['General Services', 'SRV'],
+  ['Passive Data Networking', 'PDN'], ['EPABX and Telephony', 'TEL'], ['Audio Visual', 'AV'], ['Lighting Controls', 'LC'],
+  ['Gas Suppression', 'GSS'], ['Water Leak Detection', 'WLD'], ['Rodent Repellent', 'RRS'],
 ] as const;
 
 // [category code, type, name, brand, model, hsn, unit, gst, purchase, sale, reorder]

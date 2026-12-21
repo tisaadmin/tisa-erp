@@ -371,7 +371,7 @@ async function importItems(tx: DbOrTx, rowsIn: Record<string, unknown>[], mappin
     }
     const values: Record<string, unknown> = {
       externalRef: ref, name, type, brand: bName, model: str(r.model), description: str(r.description), hsnSac: hsn, unit,
-      gstRate: gst, salePrice: num(r.salePrice) ?? 0, purchasePrice: num(r.purchasePrice) ?? 0, reorderLevel: reorder, subCategory: sub ? titleCase(sub) : null,
+      gstRate: gst, salePrice: num(r.salePrice) ?? 0, purchasePrice: num(r.purchasePrice) ?? 0, ...(num(r.installPrice) != null ? { installPrice: num(r.installPrice) } : {}), reorderLevel: reorder, subCategory: sub ? titleCase(sub) : null,
       location: str(r.location), trackStock: type !== 'SERVICE', active,
     };
     prepared.push({ row, id, values, systemName: sys.name, stock });

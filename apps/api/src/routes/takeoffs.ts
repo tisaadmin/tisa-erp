@@ -1,0 +1,241 @@
+/**
+ * Quote generator. A takeoff holds the project setup (client, project type, region, design standard, systems, brands), the floors
+ * and rooms from a survey, and the priced component lines the rules make from them. It becomes an ordinary project quotation,
+ * one system per section with supply and installation rates, which then follows the usual approval / revision / order flow.
+ */
+import { Router } from 'express';
+import { asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { db, type Tx } from '../db';
+import { clients, estimationRules, leads, quotationItems, quotations, takeoffs, type QuoteSystem, type TakeoffLine } from '../db/schema';
+import { audit } from '../lib/audit';
+import { badRequest, notFound, pageParams } from '../lib/http';
+import { inCurrency } from '../lib/gst';
+import { nextNumber } from '../lib/numbering';
+import { requirePerm } from '../middleware/auth';
+import { getCompany, resolvePlaceOfSupply } from '../services/company';
+import {
+  buildTakeoff, ensureDefaultRules, GENERATOR_SYSTEMS, PROJECT_TYPES, REGIONS, regionCurrency, ROOM_TYPES, STANDARDS, systemBrands, systemName,
+} from '../services/estimation';
+import { priceLines, type LineIn } from '../services/lines';
+import { exportLines } from '../services/orders';
+import { reviseQuote } from './sales';
+
+const r = Router();
+const opt = z.string().trim().nullish().transform((v) => (v ? v : null));
+const SYSTEM_CODES = GENERATOR_SYSTEMS.map((s) => s.code) as [string, ...string[]];
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+// ───────── reference data ─────────
+
+r.get('/estimation/meta', requirePerm('quotations:view'), async (_req, res) => {
+  await ensureDefaultRules(db);
+  res.json({ projectTypes: PROJECT_TYPES, regions: REGIONS, standards: STANDARDS, roomTypes: ROOM_TYPES, systems: await systemBrands(db) });
+});
+
+// ───────── quantity rules (Settings) ─────────
+
+const ruleSchema = z.object({
+  system: z.enum(SYSTEM_CODES), component: z.string().trim().min(1).max(200), unit: z.string().trim().min(1).max(20).default('Nos'),
+  basis: z.enum(['ROOM', 'AREA', 'FLOOR', 'FLOOR_AREA', 'ENTRY', 'PROJECT', 'COMPONENT']),
+  projectTypes: z.array(z.enum(PROJECT_TYPES.map((p) => p.value) as [string, ...string[]])).default([]),
+  standards: z.array(z.enum(STANDARDS.map((s) => s.value) as [string, ...string[]])).default([]),
+  roomTypes: z.array(z.string()).default([]), ofComponents: z.array(z.string().trim().min(1)).default([]),
+  perArea: z.coerce.number().positive().nullish(), qty: z.coerce.number().min(0).default(1), minPerRoom: z.coerce.number().int().min(0).default(0),
+  itemId: opt, sortOrder: z.coerce.number().int().default(0), active: z.boolean().default(true), notes: opt,
+}).superRefine((v, ctx) => {
+  if (['AREA', 'FLOOR_AREA'].includes(v.basis) && !v.perArea) ctx.addIssue({ code: 'custom', path: ['perArea'], message: 'Enter the m² one unit covers' });
+  if (v.basis === 'COMPONENT' && !v.ofComponents.length) ctx.addIssue({ code: 'custom', path: ['ofComponents'], message: 'Name the components this one follows' });
+});
+
+r.get('/estimation-rules', requirePerm('quotations:view'), async (req, res) => {
+  await ensureDefaultRules(db);
+  const system = typeof req.query.system === 'string' && req.query.system ? req.query.system : null;
+  const rows = await db.query.estimationRules.findMany({
+    where: system ? eq(estimationRules.system, system) : undefined, orderBy: [asc(estimationRules.sortOrder), asc(estimationRules.component)],
+  });
+  res.json(rows.map((x) => ({ ...x, systemName: systemName(x.system) })));
+});
+r.post('/estimation-rules', requirePerm('settings:edit'), async (req, res) => {
+  const d = ruleSchema.parse(req.body);
+  const [row] = await db.insert(estimationRules).values(d).returning();
+  audit(req, 'create', 'estimation_rule', row.id);
+  res.status(201).json(row);
+});
+r.put('/estimation-rules/:id', requirePerm('settings:edit'), async (req, res) => {
+  const d = ruleSchema.parse(req.body);
+  const [row] = await db.update(estimationRules).set(d).where(eq(estimationRules.id, req.params.id)).returning();
+  if (!row) throw notFound('Rule');
+  audit(req, 'update', 'estimation_rule', row.id);
+  res.json(row);
+});
+r.delete('/estimation-rules/:id', requirePerm('settings:edit'), async (req, res) => {
+  const [row] = await db.delete(estimationRules).where(eq(estimationRules.id, req.params.id)).returning();
+  if (!row) throw notFound('Rule');
+  audit(req, 'delete', 'estimation_rule', row.id, { component: row.component });
+  res.status(204).end();
+});
+
+// ───────── takeoffs ─────────
+
+const lineSchema = z.object({
+  key: z.string().min(1), system: z.enum(SYSTEM_CODES), component: z.string().trim().min(1), description: z.string().trim().min(1), unit: z.string().trim().min(1),
+  itemId: opt, brand: opt, qty: z.coerce.number().min(0), breakup: z.record(z.string(), z.coerce.number()).nullish().transform((v) => v ?? null),
+  supplyRate: z.coerce.number().min(0), installRate: z.coerce.number().min(0), costRate: z.coerce.number().min(0).nullish().transform((v) => v ?? null),
+  ruleIds: z.array(z.string()).default([]), manual: z.boolean().optional(), edited: z.boolean().optional(), flags: z.array(z.string()).optional(),
+});
+const takeoffSchema = z.object({
+  source: z.enum(['SURVEY', 'LAYOUT', 'BOQ']).default('SURVEY'),
+  clientId: opt, leadId: opt, siteId: opt, subject: opt, notes: opt,
+  projectType: z.enum(PROJECT_TYPES.map((p) => p.value) as [string, ...string[]]),
+  region: z.enum(['INDIA', 'GLOBAL']).default('INDIA'),
+  designStandard: z.enum(STANDARDS.map((s) => s.value) as [string, ...string[]]).default('EN54'),
+  exchangeRate: z.coerce.number().positive().nullish().transform((v) => v ?? null),
+  systems: z.array(z.enum(SYSTEM_CODES)).min(1, 'Pick at least one system'),
+  brands: z.record(z.string(), z.string()).default({}),
+  floors: z.array(z.object({
+    name: z.string().trim().min(1, 'Name each floor').max(80), entries: z.coerce.number().int().min(0).default(0),
+    rooms: z.array(z.object({ type: z.string().min(1), count: z.coerce.number().int().min(0), areaSqm: z.coerce.number().min(0).nullish().transform((v) => v || null), label: opt })).default([]),
+  })).default([]),
+  lines: z.array(lineSchema).optional(),
+  /** recount and reprice from the rules before saving */
+  calculate: z.boolean().optional(),
+}).superRefine((v, ctx) => {
+  if (!v.clientId && !v.leadId) ctx.addIssue({ code: 'custom', path: ['clientId'], message: 'Choose a client or a lead' });
+  const names = new Set<string>();
+  for (const [i, f] of v.floors.entries()) {
+    const k = f.name.toLowerCase();
+    if (names.has(k)) ctx.addIssue({ code: 'custom', path: ['floors', i, 'name'], message: `Two floors are named "${f.name}"` });
+    names.add(k);
+  }
+});
+type TakeoffIn = z.infer<typeof takeoffSchema>;
+
+async function prepared(d: TakeoffIn, existing?: TakeoffLine[]) {
+  const currency = regionCurrency(d.region);
+  const exchangeRate = currency === 'INR' ? null : d.exchangeRate;
+  const base = { ...d, currency, exchangeRate, brands: Object.fromEntries(Object.entries(d.brands).filter(([k, v]) => v && d.systems.includes(k))) };
+  let lines = (d.lines ?? existing ?? []) as TakeoffLine[];
+  if (d.calculate || !lines.length) lines = await buildTakeoff(db, { ...base, lines });
+  const { calculate: _c, ...rest } = base;
+  return { ...rest, lines: lines.filter((l) => base.systems.includes(l.system)) };
+}
+
+const withNames = { client: { columns: { id: true, name: true, code: true } }, lead: { columns: { id: true, companyName: true, code: true } }, site: { columns: { id: true, name: true } } } as const;
+
+r.get('/takeoffs', requirePerm('quotations:view'), async (req, res) => {
+  const { pageSize: limit, offset } = pageParams(req.query);
+  const s = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+  const where = s ? or(ilike(takeoffs.number, `%${s}%`), ilike(takeoffs.subject, `%${s}%`), ilike(clients.name, `%${s}%`), ilike(leads.companyName, `%${s}%`)) : undefined;
+  const base = db.select({ id: takeoffs.id }).from(takeoffs).leftJoin(clients, eq(clients.id, takeoffs.clientId)).leftJoin(leads, eq(leads.id, takeoffs.leadId)).where(where);
+  const ids = (await base.orderBy(desc(takeoffs.createdAt)).limit(limit).offset(offset)).map((x) => x.id);
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(takeoffs).leftJoin(clients, eq(clients.id, takeoffs.clientId)).leftJoin(leads, eq(leads.id, takeoffs.leadId)).where(where);
+  const rows = ids.length ? await db.query.takeoffs.findMany({ where: (t, { inArray }) => inArray(t.id, ids), with: withNames, orderBy: [desc(takeoffs.createdAt)] }) : [];
+  const qIds = rows.map((x) => x.quotationId).filter((x): x is string => !!x);
+  const qs = qIds.length ? await db.query.quotations.findMany({ where: (q, { inArray }) => inArray(q.id, qIds), columns: { id: true, number: true, status: true, total: true, currency: true } }) : [];
+  res.json({
+    data: rows.map(({ lines, floors, ...x }) => ({
+      ...x, lineCount: lines.length, floorCount: floors.length, quotation: qs.find((q) => q.id === x.quotationId) ?? null,
+    })),
+    total: n,
+  });
+});
+
+r.get('/takeoffs/:id', requirePerm('quotations:view'), async (req, res) => {
+  const t = await db.query.takeoffs.findFirst({ where: eq(takeoffs.id, req.params.id), with: withNames });
+  if (!t) throw notFound('Takeoff');
+  const quotation = t.quotationId ? await db.query.quotations.findFirst({ where: eq(quotations.id, t.quotationId), columns: { id: true, number: true, status: true, total: true, currency: true } }) : null;
+  res.json({ ...t, quotation });
+});
+
+r.post('/takeoffs', requirePerm('quotations:create'), async (req, res) => {
+  const d = takeoffSchema.parse(req.body);
+  const v = await prepared(d);
+  const [row] = await db.insert(takeoffs).values({ ...v, number: await nextNumber(db, 'TAKEOFF'), createdById: req.user.id }).returning();
+  audit(req, 'create', 'takeoff', row.id);
+  res.status(201).json(row);
+});
+
+r.put('/takeoffs/:id', requirePerm('quotations:edit'), async (req, res) => {
+  const t0 = await db.query.takeoffs.findFirst({ where: eq(takeoffs.id, req.params.id) });
+  if (!t0) throw notFound('Takeoff');
+  const d = takeoffSchema.parse(req.body);
+  const v = await prepared(d, t0.lines);
+  const [row] = await db.update(takeoffs).set(v).where(eq(takeoffs.id, t0.id)).returning();
+  audit(req, 'update', 'takeoff', row.id, d.calculate ? { calculated: true } : undefined);
+  res.json(row);
+});
+
+r.delete('/takeoffs/:id', requirePerm('quotations:delete'), async (req, res) => {
+  const t = await db.query.takeoffs.findFirst({ where: eq(takeoffs.id, req.params.id) });
+  if (!t) throw notFound('Takeoff');
+  if (t.quotationId) throw badRequest('A quotation was made from this takeoff — it cannot be deleted');
+  await db.delete(takeoffs).where(eq(takeoffs.id, t.id));
+  audit(req, 'delete', 'takeoff', t.id, { number: t.number });
+  res.status(204).end();
+});
+
+/** The latest version of a quotation (following revisions). */
+async function latestVersion(tx: Tx, id: string) {
+  let q = await tx.query.quotations.findFirst({ where: eq(quotations.id, id) });
+  for (let i = 0; q && q.status === 'REVISED' && i < 50; i++) {
+    const next = await tx.query.quotations.findFirst({ where: eq(quotations.parentId, q.id), orderBy: [desc(quotations.revision)] });
+    if (!next) break;
+    q = next;
+  }
+  return q;
+}
+
+/**
+ * Takeoff → quotation. The first time it makes a new project quotation; afterwards it updates that quotation (a draft or one
+ * awaiting approval is changed in place; one already sent becomes the next revision R1, R2 …).
+ */
+r.post('/takeoffs/:id/quotation', requirePerm('quotations:create'), async (req, res) => {
+  const t = await db.query.takeoffs.findFirst({ where: eq(takeoffs.id, req.params.id) });
+  if (!t) throw notFound('Takeoff');
+  const lines = t.lines.filter((l) => l.qty > 0 && t.systems.includes(l.system));
+  if (!lines.length) throw badRequest('The takeoff has no quantities yet — add floors and rooms, then calculate');
+  if (t.currency !== 'INR' && !t.exchangeRate) throw badRequest('Enter the exchange rate (₹ per US$) for a global project');
+  const order = (code: string) => GENERATOR_SYSTEMS.findIndex((s) => s.code === code);
+  const sorted = [...lines].sort((a, b) => order(a.system) - order(b.system));
+  const rows = sorted.map((l) => ({
+    itemId: l.itemId, description: l.description, unit: l.unit, qty: l.qty, rate: r2(l.supplyRate + l.installRate),
+    supplyRate: l.supplyRate, installRate: l.installRate, system: systemName(l.system), section: null, breakup: l.breakup, discountPct: 0,
+    costRate: l.costRate, gstRate: undefined as number | undefined,
+  }));
+  const usedSystems = [...new Set(sorted.map((l) => l.system))];
+  const systems: QuoteSystem[] = usedSystems.map((s) => ({ name: systemName(s), fileName: null, sheet: null, importedAt: new Date().toISOString(), importedBy: req.user.name }));
+  const out = await db.transaction(async (tx) => {
+    const company = await getCompany();
+    const pos = t.clientId ? (await resolvePlaceOfSupply(tx, t.clientId, t.siteId)).placeOfSupply : company.stateCode;
+    const { rows: priced, totals: t0 } = await priceLines(tx, exportLines(rows as (LineIn & { costRate: number | null })[], t.currency), pos !== company.stateCode);
+    const totals = inCurrency(t0, t.currency);
+    const header = {
+      clientId: t.clientId, leadId: t.leadId, siteId: t.siteId, subject: t.subject, placeOfSupply: pos, currency: t.currency,
+      exchangeRate: t.currency === 'INR' ? null : t.exchangeRate, systems, rateDisplay: 'SPLIT', projectType: t.projectType, region: t.region,
+      designStandard: t.designStandard, takeoffId: t.id, ...totals,
+    };
+    let q = t.quotationId ? await latestVersion(tx, t.quotationId) : undefined;
+    let mode: 'NEW' | 'UPDATED' | 'REVISED' = 'NEW';
+    if (q && q.status === 'CONVERTED') throw badRequest(`${q.number} is already an order — start a new takeoff for further changes`);
+    if (q) {
+      if (!['DRAFT', 'PENDING_APPROVAL', 'APPROVED'].includes(q.status)) { q = await reviseQuote(tx, q.id, req.user.id); mode = 'REVISED'; } else mode = 'UPDATED';
+      await tx.delete(quotationItems).where(eq(quotationItems.quotationId, q.id));
+      [q] = await tx.update(quotations).set({ ...header, status: q.status === 'APPROVED' ? 'DRAFT' : q.status }).where(eq(quotations.id, q.id)).returning();
+    } else {
+      const date = new Date();
+      [q] = await tx.insert(quotations).values({
+        ...header, number: await nextNumber(tx, 'QUOTATION', date), date, validUntil: new Date(date.getTime() + 30 * 864e5),
+        terms: company.quoteTerms, notes: `Made with the quote generator from takeoff ${t.number}.`, createdById: req.user.id,
+      }).returning();
+      if (t.leadId) await tx.update(leads).set({ status: 'QUOTED' }).where(eq(leads.id, t.leadId));
+    }
+    await tx.insert(quotationItems).values(priced.map(({ paymentTerms: _p, ...l }, i) => ({ ...l, quotationId: q!.id, costRate: rows[i].costRate ?? null })));
+    await tx.update(takeoffs).set({ quotationId: q.id, status: 'QUOTED' }).where(eq(takeoffs.id, t.id));
+    return { q, mode };
+  });
+  audit(req, out.mode === 'NEW' ? 'create' : out.mode === 'REVISED' ? 'revise' : 'update', 'quotation', out.q.id, { takeoff: t.number });
+  res.status(out.mode === 'NEW' ? 201 : 200).json({ id: out.q.id, number: out.q.number, status: out.q.status, total: out.q.total, currency: out.q.currency, mode: out.mode });
+});
+
+export default r;
