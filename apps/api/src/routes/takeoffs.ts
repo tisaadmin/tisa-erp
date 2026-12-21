@@ -21,6 +21,7 @@ import { DEFAULT_EXCLUSIONS, DEFAULT_SYSTEM_TEXT, generatorConfig, generatorConf
 import {
   buildTakeoff, ensureDefaultRules, GENERATOR_SYSTEMS, PROJECT_TYPES, REGIONS, regionCurrency, ROOM_TYPES, STANDARDS, systemBrands, systemName,
 } from '../services/estimation';
+import { autoMark } from '../services/autoMark';
 import { priceLines, type LineIn } from '../services/lines';
 import { exportLines } from '../services/orders';
 import { reviseQuote } from './sales';
@@ -128,6 +129,26 @@ r.post('/takeoffs/detect-rooms', requirePerm('quotations:create'), async (req, r
   res.json({ rooms: roomsFromText(d.items, d.near) });
 });
 
+/** Devices placed on a floor's drawing from its rooms (and any device symbols on it), by the quantity rules. Positions 0–1. */
+const pt = z.object({ x: z.number().min(-0.5).max(1.5), y: z.number().min(-0.5).max(1.5) });
+const spotSchema = z.object({ label: z.string().max(200), type: z.string().max(60), areaSqm: z.number().nullish(), at: pt, polygon: z.array(pt).max(2000).nullish() });
+const symbolSchema = z.object({ block: z.string().max(200), layer: z.string().max(200).default(''), positions: z.array(pt).max(5000) });
+r.post('/takeoffs/auto-mark', requirePerm('quotations:create'), async (req, res) => {
+  const d = z.object({
+    systems: z.array(z.string()).max(20), projectType: z.string(), designStandard: z.string(), entries: z.coerce.number().min(0).max(500).default(0),
+    aspect: z.number().positive().max(20),
+    rooms: z.array(spotSchema).max(1000),
+    symbols: z.array(symbolSchema).max(100).default([]),
+  }).parse(req.body);
+  await ensureDefaultRules(db);
+  const rules = await db.select().from(estimationRules).where(eq(estimationRules.active, true));
+  const cfg = await generatorConfig();
+  res.json(autoMark({
+    rooms: d.rooms.map((x) => ({ ...x, areaSqm: x.areaSqm ?? null })), symbols: d.symbols, entries: d.entries, systems: d.systems, projectType: d.projectType,
+    standard: d.designStandard, aspect: d.aspect, roomAreas: Object.fromEntries(cfg.roomTypes.map((x) => [x.value, x.area])),
+  }, rules));
+});
+
 // ───────── quote generator settings (Settings → Quote Generator) ─────────
 
 r.get('/settings/quote-generator', async (_req, res) => {
@@ -221,6 +242,7 @@ const takeoffSchema = z.object({
     layout: z.object({
       kind: z.enum(['PDF', 'DXF']), fileName: z.string().max(300), imageId: z.string().min(1), width: z.number().positive(), height: z.number().positive(),
       marks: z.array(z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), system: z.enum(SYSTEM_CODES), component: z.string().trim().min(1).max(300) })).max(5000).default([]),
+      spots: z.array(spotSchema).max(1000).nullish(), symbols: z.array(symbolSchema).max(100).nullish(),
     }).nullish().transform((v) => v ?? null),
   })).default([]),
   lines: z.array(lineSchema).optional(),

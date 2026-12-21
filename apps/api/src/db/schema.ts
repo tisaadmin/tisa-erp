@@ -490,7 +490,13 @@ export type TakeoffDevice = { system: string; component: string; qty: number; un
 /** a device marked on the floor's drawing; x and y run 0–1 across and down the drawing image */
 export type TakeoffMark = { x: number; y: number; system: string; component: string };
 /** the floor's drawing (PDF page or DXF plan, kept as an image) with the devices marked on it; each mark counts as one device */
-export type TakeoffLayout = { kind: 'PDF' | 'DXF'; fileName: string; imageId: string; width: number; height: number; marks: TakeoffMark[] };
+/** a room found on the drawing, kept so devices can be placed again automatically; positions 0–1 like marks */
+export type LayoutSpot = { label: string; type: string; areaSqm?: number | null; at: { x: number; y: number }; polygon?: { x: number; y: number }[] | null };
+export type LayoutSymbol = { block: string; layer: string; positions: { x: number; y: number }[] };
+export type TakeoffLayout = {
+  kind: 'PDF' | 'DXF'; fileName: string; imageId: string; width: number; height: number; marks: TakeoffMark[];
+  spots?: LayoutSpot[] | null; symbols?: LayoutSymbol[] | null;
+};
 export type TakeoffFloor = { name: string; entries: number; rooms: TakeoffRoom[]; devices?: TakeoffDevice[]; layout?: TakeoffLayout | null };
 export type TakeoffLine = {
   key: string; system: string; component: string; description: string; unit: string; itemId: string | null; brand?: string | null;

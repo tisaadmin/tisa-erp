@@ -56,7 +56,7 @@ export const ROOM_TYPES = [
   { value: 'PARKING', label: 'Parking', area: 500 }, { value: 'OUTDOOR', label: 'Outdoor / lawn / perimeter', area: 300 },
   { value: 'OTHER', label: 'Other room', area: 15 },
 ] as const;
-const ROOM_AREA = new Map<string, number>(ROOM_TYPES.map((r) => [r.value, r.area]));
+export const ROOM_AREA = new Map<string, number>(ROOM_TYPES.map((r) => [r.value, r.area]));
 export const roomLabel = (v: string) => ROOM_TYPES.find((r) => r.value === v)?.label ?? v;
 
 // ───────── default rules ─────────

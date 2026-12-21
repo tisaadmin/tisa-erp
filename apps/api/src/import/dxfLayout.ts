@@ -95,8 +95,8 @@ const NOT_A_ROOM = /\b(plan|section|elevation|detail|notes?|legend|scale|drawing
  * with a size taken from the same text or from text just below or beside it. x and y are in the drawing's own units
  * (y grows downwards); near is how close a size must be to its name, in those units.
  */
-export function roomsFromText(items: { text: string; x: number; y: number }[], near: number): { label: string; type: string; areaSqm: number | null }[] {
-  const out: { label: string; type: string; areaSqm: number | null }[] = [];
+export function roomsFromText(items: { text: string; x: number; y: number }[], near: number): { label: string; type: string; areaSqm: number | null; x: number; y: number }[] {
+  const out: { label: string; type: string; areaSqm: number | null; x: number; y: number }[] = [];
   for (const it of items) {
     const t = it.text.trim();
     if (t.length < 2 || t.length > 40 || NOT_A_ROOM.test(t)) continue;
@@ -108,7 +108,7 @@ export function roomsFromText(items: { text: string; x: number; y: number }[], n
         .sort((a, b) => Math.hypot(a.x - it.x, a.y - it.y) - Math.hypot(b.x - it.x, b.y - it.y));
       for (const o of close) { const a = areaFromText(o.text); if (a != null) { area = a; break; } }
     }
-    out.push({ label: t.replace(/\s+/g, ' '), type, areaSqm: area != null && area > 0.5 && area < 20000 ? area : null });
+    out.push({ label: t.replace(/\s+/g, ' '), type, areaSqm: area != null && area > 0.5 && area < 20000 ? area : null, x: it.x, y: it.y });
   }
   return out;
 }

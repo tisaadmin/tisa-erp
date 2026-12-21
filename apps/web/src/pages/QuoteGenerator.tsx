@@ -271,6 +271,7 @@ export function TakeoffEditor() {
               {(f.source === 'LAYOUT' || fl.layout) && (
                 <div className="mb-3">
                   <LayoutPanel floorName={fl.name} layout={fl.layout} systems={f.systems} sysMeta={sysMeta}
+                    ctx={{ projectType: f.projectType, designStandard: f.designStandard, entries: fl.entries }} rooms={fl.rooms}
                     onLayout={(l) => setFloor(i, { layout: l })}
                     onRooms={(rs) => setFloor(i, (cur) => ({ rooms: [...cur.rooms.filter((r) => !r.fromDrawing), ...rs.map((r) => ({ type: roomTypes.some((x) => x.value === r.type) ? r.type : roomTypes.some((x) => x.value === 'OTHER') ? 'OTHER' : roomTypes[0]?.value ?? r.type, count: r.count, areaSqm: r.areaSqm, label: r.label, fromDrawing: true }))] }))} />
                 </div>

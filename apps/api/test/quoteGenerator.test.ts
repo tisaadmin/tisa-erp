@@ -357,3 +357,36 @@ test('totals only: without the floor-wise option the quotation carries no floor 
   ] });
   assert.deepEqual(found.rooms.map((r: any) => [r.type, r.areaSqm]), [['BEDROOM', 18.1], ['TOILET', null], ['KITCHEN', 10.8]]);
 });
+
+test('layout: devices are placed on the drawing automatically, inside their rooms, and add up to what the rules give', async () => {
+  // a 10 m × 10 m plan drawn on a square image: bedroom and toilet along the bottom, living room above (image y runs down)
+  const sq = (x0: number, y0: number, x1: number, y1: number) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+  const rooms = [
+    { label: 'MASTER BEDROOM', type: 'BEDROOM', areaSqm: 20, at: { x: 0.25, y: 0.8 }, polygon: sq(0, 0.6, 0.5, 1) },
+    { label: 'TOILET 1', type: 'TOILET', areaSqm: 5, at: { x: 0.6, y: 0.875 }, polygon: sq(0.5, 0.75, 0.7, 1) },
+    { label: 'LIVING ROOM', type: 'LIVING', areaSqm: 48, at: { x: 0.4, y: 0.3 }, polygon: sq(0, 0, 0.8, 0.6) },
+  ];
+  const symbols = [{ block: 'CCTV_DOME', layer: 'E-CCTV', positions: [{ x: 0.1, y: 0.9 }, { x: 0.3, y: 0.4 }, { x: 0.6, y: 0.2 }] }, { block: 'DOOR_900', layer: 'A-DOOR', positions: [{ x: 0.5, y: 0.6 }, { x: 0.2, y: 0.6 }] }];
+  const base = { projectType: 'VILLA', designStandard: 'EN54', entries: 1, systems: ['CCTV', 'FA', 'PA'] };
+  const res = await ok('sales', 'POST', '/takeoffs/auto-mark', { ...base, aspect: 1, rooms, symbols });
+  const of = (c: string) => res.marks.filter((m: any) => m.component === c);
+  assert.equal(of('IP dome camera').length, 3, 'the camera symbols on the drawing are used where they are');
+  assert.deepEqual(res.fromSymbols.map((s: any) => s.block), ['CCTV_DOME'], 'doors are not taken for devices');
+  assert.ok(of('Addressable smoke detector').length >= 2 && of('Ceiling speaker 6W').length >= 1 && of('Manual call point').length === 1);
+  assert.ok(res.leftToRules.includes('Network video recorder 32 channel') || !res.marks.some((m: any) => /recorder/i.test(m.component)), 'the NVR is left to the rules');
+  const inRoom = (m: any) => rooms.some((r) => m.x >= r.polygon[0].x && m.x <= r.polygon[1].x && m.y >= r.polygon[0].y && m.y <= r.polygon[2].y);
+  assert.ok(res.marks.every(inRoom), 'every device sits inside a room');
+  const smokeIn = (r: typeof rooms[number]) => of('Addressable smoke detector').filter((m: any) => m.x > r.polygon[0].x && m.x < r.polygon[1].x && m.y > r.polygon[0].y && m.y < r.polygon[2].y).length;
+  assert.equal(smokeIn(rooms[1]), 0, 'no smoke detector in the toilet');
+  assert.ok(smokeIn(rooms[2]) >= 1);
+
+  // the marks stand for the floor's devices: the quote matches the rules' count for the same rooms
+  const floor = { name: 'Ground Floor', entries: 1, rooms: rooms.map((r) => ({ type: r.type, count: 1, areaSqm: r.areaSqm, label: r.label })) };
+  const body = { source: 'LAYOUT', clientId: ctx.client.id, subject: 'Auto marks', region: 'INDIA', brands: {}, calculate: true, ...base };
+  const byRules = await ok('sales', 'POST', '/takeoffs', { ...body, floors: [floor] });
+  const byMarks = await ok('sales', 'POST', '/takeoffs', { ...body, floors: [{ ...floor, layout: { kind: 'DXF', fileName: 'gf.dxf', imageId: 'x', width: 800, height: 800, marks: res.marks, spots: rooms, symbols } }] });
+  const qty = (t: any, c: string) => t.lines.find((l: any) => l.component === c)?.qty;
+  for (const c of ['Addressable smoke detector', 'Sounder with strobe', 'Manual call point', 'Ceiling speaker 6W']) assert.equal(qty(byMarks, c), qty(byRules, c), c);
+  assert.equal(qty(byMarks, 'IP dome camera'), 3);
+  assert.equal(byMarks.floors[0].layout.spots.length, 3, 'the rooms are kept so devices can be placed again');
+});
