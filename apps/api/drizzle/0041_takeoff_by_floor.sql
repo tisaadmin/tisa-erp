@@ -1,0 +1,1 @@
+ALTER TABLE "takeoffs" ADD COLUMN "by_floor" boolean DEFAULT false NOT NULL;

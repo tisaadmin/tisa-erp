@@ -6,7 +6,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { parseClientBoq } from '../import/clientBoq';
-import { parseDxfLayout } from '../import/dxfLayout';
+import { parseDxfLayout, roomsFromText } from '../import/dxfLayout';
 import { asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type Tx } from '../db';
@@ -119,6 +119,15 @@ r.post('/takeoffs/parse-dxf', requirePerm('quotations:create'), dxfUpload.single
   res.json({ fileName: req.file.originalname, ...out });
 });
 
+/** Rooms from the words on a PDF drawing (room names, and sizes written with them). Positions are in the page's units, y down. */
+r.post('/takeoffs/detect-rooms', requirePerm('quotations:create'), async (req, res) => {
+  const d = z.object({
+    items: z.array(z.object({ text: z.string().max(300), x: z.number(), y: z.number() })).max(20000),
+    near: z.number().positive(),
+  }).parse(req.body);
+  res.json({ rooms: roomsFromText(d.items, d.near) });
+});
+
 // ───────── quote generator settings (Settings → Quote Generator) ─────────
 
 r.get('/settings/quote-generator', async (_req, res) => {
@@ -195,6 +204,7 @@ const lineSchema = z.object({
 });
 const takeoffSchema = z.object({
   source: z.enum(['SURVEY', 'LAYOUT', 'BOQ']).default('SURVEY'),
+  byFloor: z.boolean().default(false),
   clientId: opt, leadId: opt, siteId: opt, subject: opt, notes: opt,
   projectType: z.enum(PROJECT_TYPES.map((p) => p.value) as [string, ...string[]]),
   region: z.enum(['INDIA', 'GLOBAL']).default('INDIA'),
@@ -204,7 +214,7 @@ const takeoffSchema = z.object({
   brands: z.record(z.string(), z.string()).default({}),
   floors: z.array(z.object({
     name: z.string().trim().min(1, 'Name each floor').max(80), entries: z.coerce.number().int().min(0).default(0),
-    rooms: z.array(z.object({ type: z.string().min(1), count: z.coerce.number().int().min(0), areaSqm: z.coerce.number().min(0).nullish().transform((v) => v || null), label: opt })).default([]),
+    rooms: z.array(z.object({ type: z.string().min(1), count: z.coerce.number().int().min(0), areaSqm: z.coerce.number().min(0).nullish().transform((v) => v || null), label: opt, fromDrawing: z.boolean().optional() })).default([]),
     devices: z.array(z.object({
       system: z.enum(SYSTEM_CODES), component: z.string().trim().min(1, 'Name each device').max(2000), qty: z.coerce.number().min(0), unit: opt,
     })).default([]),
@@ -319,7 +329,7 @@ r.post('/takeoffs/:id/quotation', requirePerm('quotations:create'), async (req, 
   const sorted = [...lines].sort((a, b) => order(a.system) - order(b.system));
   const rows = sorted.map((l) => ({
     itemId: l.itemId, description: l.description, unit: l.unit, qty: l.qty, rate: r2(l.supplyRate + l.installRate),
-    supplyRate: l.supplyRate, installRate: l.installRate, system: systemName(l.system), section: null, breakup: l.breakup, discountPct: 0,
+    supplyRate: l.supplyRate, installRate: l.installRate, system: systemName(l.system), section: null, breakup: t.byFloor ? l.breakup : null, discountPct: 0,
     costRate: l.costRate, gstRate: undefined as number | undefined,
   }));
   const usedSystems = [...new Set(sorted.map((l) => l.system))];

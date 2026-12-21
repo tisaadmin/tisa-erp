@@ -81,8 +81,10 @@ export async function proposalPdf(id: string, layoutIn?: ProposalLayout) {
       derived: !!l.manual || (l.ruleIds.length > 0 && l.ruleIds.every((id) => basis.get(id) === 'COMPONENT')),
     }))
     : q.items.map((l) => ({ system: sysCode(l.system), label: l.description, unit: l.unit, qty: Number(l.qty), breakup: (l.breakup as Record<string, number>) ?? {}, derived: false }));
-  const floorNames = t ? t.floors.map((f) => f.name) : [...new Set(comps.flatMap((c) => Object.keys(c.breakup)))].filter((f) => f !== PROJECT_LEVEL);
-  const countable = comps.filter((c) => !c.derived && !/^(m|mtr|meter|metre|rmt|set|lot|ls)$/i.test(c.unit) && Object.keys(c.breakup).some((k) => k !== PROJECT_LEVEL));
+  // floor by floor only when the takeoff asks for it; otherwise the proposal speaks in project totals
+  const byFloor = t ? t.byFloor : q.items.some((l) => l.breakup && Object.keys(l.breakup as object).length);
+  const floorNames = !byFloor ? [] : t ? t.floors.map((f) => f.name) : [...new Set(comps.flatMap((c) => Object.keys(c.breakup)))].filter((f) => f !== PROJECT_LEVEL);
+  const countable = comps.filter((c) => !c.derived && !/^(m|mtr|meter|metre|rmt|set|lot|ls)$/i.test(c.unit) && (!byFloor || Object.keys(c.breakup).some((k) => k !== PROJECT_LEVEL)));
   const picks: Comp[] = [];
   for (const code of GENERATOR_SYSTEMS.map((s) => s.code)) {
     const top = countable.filter((c) => c.system === code).sort((a, b) => b.qty - a.qty)[0];
@@ -220,9 +222,9 @@ export async function proposalPdf(id: string, layoutIn?: ProposalLayout) {
   }
 
   // ── 3. contents & snapshot ──
-  y = newPage('Contents & Project Snapshot', 'What this document covers and what is being delivered, floor by floor');
+  y = newPage('Contents & Project Snapshot', `What this document covers and what is being delivered${byFloor ? ', floor by floor' : ''}`);
   const contents: [string, string][] = [
-    ['Cover letter', 'Solution design and key considerations'], ['Contents & project snapshot', 'Devices floor by floor'],
+    ['Cover letter', 'Solution design and key considerations'], ['Contents & project snapshot', byFloor ? 'Devices floor by floor' : 'The main devices at a glance'],
     ['Design considerations', 'The thinking behind each system'],
     ...(drawn.length ? [['Layouts', `Devices marked on ${drawn.length === 1 ? 'the drawing' : `${drawn.length} drawings`}`] as [string, string]] : []),
     ['Commercial estimate', 'Value by system, supply and installation'],
@@ -240,16 +242,16 @@ export async function proposalPdf(id: string, layoutIn?: ProposalLayout) {
   });
   const tx = P ? M : M + 340, tw = W - M - tx;
   if (P) y += Math.ceil(contents.length / 2) * 62 + 30;
-  doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text('Device summary by floor', tx, y);
+  doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text(byFloor ? 'Device summary by floor' : 'Device summary', tx, y);
   doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(t ? `From the ${t.source.toLowerCase()} on takeoff ${t.number}` : 'From the bill of quantities', tx, doc.y + 2);
   const cols = picks.slice(0, 6);
   let ty = doc.y + 12;
-  if (cols.length && floorNames.length) {
+  if (cols.length && (floorNames.length || !byFloor)) {
     const firstW = 150, cw = (tw - firstW) / cols.length;
     doc.rect(tx, ty, tw, 40).fill(INK);
     cols.forEach((c, i) => doc.font('Helvetica-Bold').fontSize(8).fillColor('#FFFFFF').text(c.label, tx + firstW + i * cw + 4, ty + 9, { width: cw - 8, align: 'center', height: 30 }));
     ty += 40;
-    const rowsF = [...floorNames, ...(cols.some((c) => c.breakup[PROJECT_LEVEL]) ? [PROJECT_LEVEL] : [])];
+    const rowsF = byFloor ? [...floorNames, ...(cols.some((c) => c.breakup[PROJECT_LEVEL]) ? [PROJECT_LEVEL] : [])] : [];
     rowsF.forEach((f) => {
       doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(f === PROJECT_LEVEL ? 'Common / central' : f, tx + 12, ty + 11, { width: firstW - 16 });
       cols.forEach((c, i) => doc.font('Helvetica').fontSize(9).fillColor(INK).text(c.breakup[f] ? String(c.breakup[f]) : '–', tx + firstW + i * cw, ty + 11, { width: cw, align: 'center' }));

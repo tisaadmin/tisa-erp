@@ -101,7 +101,7 @@ test('takeoff: survey floors → priced lines from the inventory with the prefer
   ctx.smoke2 = await ok('admin', 'POST', '/items', { name: 'Addressable Smoke Detector Optical', type: 'PRODUCT', categoryId: fa.id, brand: 'Honeywell', unit: 'Nos', gstRate: 18, purchasePrice: 2000, salePrice: 2800, installPrice: 400, confirmDistinct: true, distinctReason: 'other brand' });
   const t = await ok('sales', 'POST', '/takeoffs', {
     clientId: ctx.client.id, siteId: ctx.client.sites[0].id, subject: 'Villa ELV and fire alarm', projectType: 'VILLA', region: 'INDIA', designStandard: 'EN54',
-    systems: ['FA', 'CCTV', 'PDN'], brands: { FA: 'Notifier', CCTV: 'Hikvision' }, floors, calculate: true,
+    systems: ['FA', 'CCTV', 'PDN'], brands: { FA: 'Notifier', CCTV: 'Hikvision' }, floors, byFloor: true, calculate: true,
   });
   assert.match(t.number, /\/TKO\//);
   assert.equal(t.currency, 'INR');
@@ -134,7 +134,7 @@ test('takeoff: an edited line keeps its rates when recalculated; a manual line s
 });
 
 const strip = (t: any) => ({
-  clientId: t.clientId, leadId: t.leadId, siteId: t.siteId, subject: t.subject, projectType: t.projectType, region: t.region, designStandard: t.designStandard,
+  clientId: t.clientId, leadId: t.leadId, siteId: t.siteId, subject: t.subject, byFloor: t.byFloor, projectType: t.projectType, region: t.region, designStandard: t.designStandard,
   exchangeRate: t.exchangeRate, systems: t.systems, brands: t.brands, floors: t.floors, lines: t.lines, notes: t.notes,
 });
 
@@ -338,4 +338,22 @@ test('layout: a DXF gives rooms with areas and its device symbols; marks on the 
   assert.equal(p.status, 200);
   const text = Buffer.from(p.data).toString('latin1');
   assert.ok((text.match(/\/Subtype \/Image/g) ?? []).length >= 2, 'the drawing is placed in the proposal beside the logo');
+});
+
+test('totals only: without the floor-wise option the quotation carries no floor split; room names on a PDF are found with their sizes', async () => {
+  const t = await ok('sales', 'POST', '/takeoffs', {
+    clientId: ctx.client.id, subject: 'Totals only', projectType: 'VILLA', region: 'INDIA', designStandard: 'EN54', systems: ['FA'], brands: {}, byFloor: false,
+    floors: [{ name: 'Whole project', entries: 1, rooms: [{ type: 'BEDROOM', count: 3 }] }], calculate: true,
+  });
+  assert.equal(t.byFloor, false);
+  const q = await ok('sales', 'POST', `/takeoffs/${t.id}/quotation`);
+  const full = await ok('sales', 'GET', `/quotations/${q.id}`);
+  assert.ok(full.items.every((l: any) => l.breakup == null), 'no floor split on the quotation');
+  assert.equal((await call('sales', 'GET', `/quotations/${q.id}/proposal`)).status, 200);
+
+  const found = await ok('sales', 'POST', '/takeoffs/detect-rooms', { near: 12, items: [
+    { text: 'MASTER BEDROOM', x: 100, y: 100 }, { text: "13'0\" X 15'0\"", x: 104, y: 112 }, { text: 'TOILET', x: 300, y: 100 },
+    { text: 'GROUND FLOOR PLAN', x: 50, y: 700 }, { text: 'KITCHEN 3.0x3.6', x: 500, y: 200 }, { text: 'NOTES', x: 600, y: 600 },
+  ] });
+  assert.deepEqual(found.rooms.map((r: any) => [r.type, r.areaSqm]), [['BEDROOM', 18.1], ['TOILET', null], ['KITCHEN', 10.8]]);
 });

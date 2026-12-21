@@ -57,7 +57,7 @@ function drawDxf(d: Dxf) {
 
 export function LayoutPanel({ floorName, layout, systems, sysMeta, onLayout, onRooms }: {
   floorName: string; layout: FloorLayout | null | undefined; systems: string[]; sysMeta: (code: string) => SystemMeta | undefined;
-  onLayout: (l: FloorLayout | null) => void; onRooms: (rooms: { type: string; count: number; areaSqm: number; label: string }[]) => void;
+  onLayout: (l: FloorLayout | null) => void; onRooms: (rooms: { type: string; count: number; areaSqm: number | null; label: string }[]) => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [pdf, setPdf] = useState<{ doc: any; pages: number; page: number; fileName: string } | null>(null);
@@ -99,8 +99,9 @@ export function LayoutPanel({ floorName, layout, systems, sysMeta, onLayout, onR
         const imageId = await uploadImage(canvas, name);
         onLayout({ kind: 'DXF', fileName: name, imageId, width: canvas.width, height: canvas.height, marks: [] });
         setDxf({ ...d, norm });
+        if (d.rooms.length) onRooms(d.rooms.map((r) => ({ type: r.type ?? 'OTHER', count: 1, areaSqm: r.areaSqm || null, label: r.label })));
         d.warnings.forEach((w) => toast.warning(w));
-        toast.success(`Plan read in ${d.units}: ${d.rooms.length} room${d.rooms.length === 1 ? '' : 's'}, ${d.symbols.length} repeated symbol${d.symbols.length === 1 ? '' : 's'}`);
+        toast.success(`Plan read in ${d.units}: ${d.rooms.length} room${d.rooms.length === 1 ? '' : 's'} found and added${d.symbols.length ? `, ${d.symbols.length} repeated symbol${d.symbols.length === 1 ? '' : 's'} to check` : ''}`);
       } else toast.error('Upload a PDF or a DXF drawing (for a DWG, save it as DXF first)');
     } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
   };
@@ -116,11 +117,19 @@ export function LayoutPanel({ floorName, layout, systems, sysMeta, onLayout, onR
       const g = c.getContext('2d')!;
       g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, c.width, c.height);
       await page.render({ canvasContext: g, viewport: vp }).promise;
+      // rooms from the words on the page: room names, and sizes written with them
+      let found: { label: string; type: string; areaSqm: number | null }[] = [];
+      try {
+        const tc = await page.getTextContent();
+        const items = (tc.items as any[]).filter((it) => typeof it.str === 'string' && it.str.trim()).map((it) => ({ text: it.str.trim(), x: it.transform[4], y: v1.height - it.transform[5] }));
+        if (items.length) found = (await api<{ rooms: typeof found }>('/takeoffs/detect-rooms', { body: { items: items.slice(0, 20000), near: v1.height * 0.015 } })).rooms;
+      } catch { /* a scanned drawing has no text: devices are marked by hand */ }
       setBusy('Saving the drawing…');
       const imageId = await uploadImage(c, fileName);
       onLayout({ kind: 'PDF', fileName: n > 1 || doc.numPages > 1 ? `${fileName} (page ${n})` : fileName, imageId, width: c.width, height: c.height, marks: [] });
       setPdf(null); setDxf(null); setMarking(true);
-      toast.success('Drawing added. Pick a device and click on the drawing to mark it.');
+      if (found.length) onRooms(found.map((r) => ({ type: r.type, count: 1, areaSqm: r.areaSqm, label: r.label })));
+      toast.success(found.length ? `Drawing added, ${found.length} room${found.length === 1 ? '' : 's'} found and added. Mark devices by clicking on the drawing.` : 'Drawing added. No room names could be read from it (a scanned drawing?): add rooms by hand or mark devices.');
     } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
   };
 
@@ -182,9 +191,8 @@ export function LayoutPanel({ floorName, layout, systems, sysMeta, onLayout, onR
         <div className="grid gap-3 border-b border-slate-100 p-3 text-sm md:grid-cols-2">
           {dxf.rooms.length > 0 && (
             <div>
-              <div className="mb-1 font-medium">Rooms found in the plan ({dxf.rooms.length})</div>
+              <div className="mb-1 font-medium">Rooms found in the plan and added ({dxf.rooms.length})</div>
               <div className="max-h-40 overflow-y-auto text-xs text-slate-600">{dxf.rooms.map((r, i) => <div key={i}>{r.label} · {r.areaSqm} m²{!r.type && <span className="text-amber-700"> · type not recognised</span>}</div>)}</div>
-              <Button size="sm" className="mt-2" onClick={() => { onRooms(dxf.rooms.map((r) => ({ type: r.type ?? 'OTHER', count: 1, areaSqm: r.areaSqm, label: r.label }))); setDxf({ ...dxf, rooms: [] }); toast.success('Rooms added to the floor. Check their types, then Calculate.'); }}>Add these rooms to {floorName}</Button>
             </div>
           )}
           {dxf.symbols.length > 0 && (

@@ -9,7 +9,7 @@ import { GENERATOR_SYSTEMS, PROJECT_TYPES, REGIONS, ROOM_TYPES, STANDARDS } from
 
 export type SystemText = { lead: string; points: string[] };
 export type GeneratorConfig = {
-  defaults?: { projectType?: string; region?: string; designStandard?: string; layout?: 'landscape' | 'portrait'; usdRate?: number | null; validityDays?: number };
+  defaults?: { projectType?: string; region?: string; designStandard?: string; layout?: 'landscape' | 'portrait'; usdRate?: number | null; validityDays?: number; byFloor?: boolean };
   /** system codes offered on the takeoff screen; empty = all 15 */
   systems?: string[];
   roomTypes?: { value: string; label: string; area: number }[];
@@ -110,7 +110,7 @@ export async function generatorConfig() {
   return {
     defaults: {
       projectType: d.projectType ?? 'VILLA', region: d.region ?? 'INDIA', designStandard: d.designStandard ?? 'EN54',
-      layout: d.layout ?? ('landscape' as 'landscape' | 'portrait'), usdRate: d.usdRate ?? null, validityDays: d.validityDays ?? 30,
+      layout: d.layout ?? ('landscape' as 'landscape' | 'portrait'), usdRate: d.usdRate ?? null, validityDays: d.validityDays ?? 30, byFloor: d.byFloor ?? false,
     },
     systems: c.systems?.length ? c.systems : GENERATOR_SYSTEMS.map((s) => s.code),
     roomTypes: c.roomTypes?.length ? c.roomTypes : ROOM_TYPES.map((r) => ({ ...r })),
@@ -134,6 +134,7 @@ export const generatorConfigSchema = z.object({
     layout: z.enum(['landscape', 'portrait']),
     usdRate: z.coerce.number().positive().max(100000).nullable().default(null),
     validityDays: z.coerce.number().int().min(1).max(365).default(30),
+    byFloor: z.boolean().default(false),
   }),
   systems: z.array(z.enum(GENERATOR_SYSTEMS.map((s) => s.code) as [string, ...string[]])).min(1, 'Offer at least one system'),
   roomTypes: z.array(z.object({

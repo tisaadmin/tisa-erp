@@ -20,8 +20,8 @@ import { PartyPicker } from './Sales';
 type Opt = { value: string; label: string };
 type SystemMeta = { code: string; name: string; categoryId: string | null; offered?: boolean; components?: { component: string; unit: string; accessory: boolean }[]; brands: { brand: string; items: number; orders: number }[] };
 type Meta = { projectTypes: Opt[]; regions: (Opt & { currency: string })[]; standards: Opt[]; roomTypes: (Opt & { area: number })[]; systems: SystemMeta[];
-  defaults?: { projectType: string; region: 'INDIA' | 'GLOBAL'; designStandard: string; usdRate: number | null } };
-type Room = { type: string; count: number; areaSqm: number | null; label?: string | null };
+  defaults?: { projectType: string; region: 'INDIA' | 'GLOBAL'; designStandard: string; usdRate: number | null; byFloor?: boolean } };
+type Room = { type: string; count: number; areaSqm: number | null; label?: string | null; fromDrawing?: boolean };
 type Device = { system: string; component: string; qty: number; unit?: string | null };
 type Floor = { name: string; entries: number; rooms: Room[]; devices?: Device[]; layout?: FloorLayout | null };
 type Line = {
@@ -29,7 +29,7 @@ type Line = {
   breakup: Record<string, number> | null; supplyRate: number; installRate: number; costRate: number | null; ruleIds: string[]; manual?: boolean; edited?: boolean; flags?: string[];
 };
 type Form = {
-  source: 'SURVEY' | 'LAYOUT' | 'BOQ'; clientId: string | null; siteId: string | null; leadId: string | null; subject: string; notes: string;
+  source: 'SURVEY' | 'LAYOUT' | 'BOQ'; byFloor: boolean; clientId: string | null; siteId: string | null; leadId: string | null; subject: string; notes: string;
   projectType: string; region: 'INDIA' | 'GLOBAL'; designStandard: string; exchangeRate: number | null; systems: string[]; brands: Record<string, string>;
   floors: Floor[]; lines: Line[];
 };
@@ -87,8 +87,8 @@ export function TakeoffEditor() {
   const [sp] = useSearchParams();
   const startFrom = sp.get('from') === 'boq' ? 'BOQ' : sp.get('from') === 'layout' ? 'LAYOUT' : 'SURVEY';
   const [f, setF] = useState<Form>({
-    source: startFrom, clientId: null, siteId: null, leadId: null, subject: '', notes: '', projectType: 'VILLA', region: 'INDIA', designStandard: 'EN54',
-    exchangeRate: null, systems: [], brands: {}, floors: [blankFloor(0)], lines: [],
+    source: startFrom, byFloor: false, clientId: null, siteId: null, leadId: null, subject: '', notes: '', projectType: 'VILLA', region: 'INDIA', designStandard: 'EN54',
+    exchangeRate: null, systems: [], brands: {}, floors: [{ ...blankFloor(0), name: 'Whole project' }], lines: [],
   });
   const [partyKind, setPartyKind] = useState<'client' | 'lead'>('client');
   const [busy, setBusy] = useState<string | null>(null);
@@ -96,7 +96,7 @@ export function TakeoffEditor() {
     const t = existing.data;
     if (!t) return;
     setF({
-      source: t.source, clientId: t.clientId, siteId: t.siteId, leadId: t.leadId, subject: t.subject ?? '', notes: t.notes ?? '', projectType: t.projectType,
+      source: t.source, byFloor: !!t.byFloor, clientId: t.clientId, siteId: t.siteId, leadId: t.leadId, subject: t.subject ?? '', notes: t.notes ?? '', projectType: t.projectType,
       region: t.region, designStandard: t.designStandard, exchangeRate: t.exchangeRate, systems: t.systems, brands: t.brands ?? {}, floors: t.floors.length ? t.floors : [blankFloor(0)], lines: t.lines,
     });
     setPartyKind(t.clientId ? 'client' : 'lead');
@@ -105,7 +105,7 @@ export function TakeoffEditor() {
   useEffect(() => {
     const d = meta.data?.defaults;
     if (id || !d) return;
-    setF((x) => ({ ...x, projectType: d.projectType, region: d.region, designStandard: d.designStandard, exchangeRate: x.exchangeRate ?? d.usdRate }));
+    setF((x) => ({ ...x, projectType: d.projectType, region: d.region, designStandard: d.designStandard, exchangeRate: x.exchangeRate ?? d.usdRate, byFloor: !!d.byFloor, floors: x.floors.length === 1 && !x.floors[0].rooms.length && !(x.floors[0].devices ?? []).length && !x.floors[0].layout ? [{ ...x.floors[0], name: d.byFloor ? 'Ground Floor' : 'Whole project' }] : x.floors }));
   }, [id, meta.data]);
 
   const set = (p: Partial<Form>) => setF((x) => ({ ...x, ...p }));
@@ -153,7 +153,8 @@ export function TakeoffEditor() {
   const del = useAction(() => api(`/takeoffs/${id}`, { method: 'DELETE' }), { success: 'Takeoff deleted', invalidate: [['/takeoffs']], onSuccess: () => nav('/takeoffs') });
 
   // floors
-  const setFloor = (i: number, p: Partial<Floor>) => set({ floors: f.floors.map((x, j) => (j === i ? { ...x, ...p } : x)) });
+  // functional update: the drawing panel can change a floor twice in a row (drawing, then its rooms)
+  const setFloor = (i: number, p: Partial<Floor> | ((fl: Floor) => Partial<Floor>)) => setF((s0) => ({ ...s0, floors: s0.floors.map((x, j) => (j === i ? { ...x, ...(typeof p === 'function' ? p(x) : p) } : x)) }));
   const setDevice = (i: number, k: number, p: Partial<Device>) => setFloor(i, { devices: (f.floors[i].devices ?? []).map((d, j) => (j === k ? { ...d, ...p } : d)) });
   const setRoom = (i: number, k: number, p: Partial<Room>) => setFloor(i, { rooms: f.floors[i].rooms.map((r, j) => (j === k ? { ...r, ...p } : r)) });
   const copyFloor = (i: number) => set({ floors: [...f.floors, { ...f.floors[i], name: `${f.floors[i].name} (copy)`, rooms: f.floors[i].rooms.map((r) => ({ ...r })), devices: (f.floors[i].devices ?? []).map((d) => ({ ...d })), layout: null }] });
@@ -229,6 +230,10 @@ export function TakeoffEditor() {
           {f.region === 'GLOBAL' && <Field label="Exchange rate (₹ per US$)" required><Input type="number" step="0.01" value={f.exchangeRate ?? ''} onChange={(e) => set({ exchangeRate: e.target.value ? Number(e.target.value) : null })} /></Field>}
           <Field label="Design standard" required hint="Fire alarm and sprinkler spacing follow it"><Select value={f.designStandard} onChange={(e) => set({ designStandard: e.target.value })} options={meta.data.standards} /></Field>
         </div>
+        <label className="mt-3 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={f.byFloor} onChange={(e) => set({ byFloor: e.target.checked })} />
+          Show quantities floor by floor on the quotation and proposal <span className="text-xs text-slate-500">(off: one total per item for the whole project)</span>
+        </label>
         <div className="mt-4">
           <span className="label">Systems and brands</span>
           <div className="grid gap-2 md:grid-cols-3">
@@ -250,13 +255,13 @@ export function TakeoffEditor() {
         </div>
       </Card>
 
-      <Card title={f.source === 'BOQ' ? '2. BOQ lines by floor' : f.source === 'LAYOUT' ? '2. Floors and their drawings' : '2. Floors, rooms and devices (survey)'} actions={<Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => set({ floors: [...f.floors, blankFloor(f.floors.length)] })}>Add floor</Button>}>
+      <Card title={f.source === 'BOQ' ? '2. BOQ lines' : f.source === 'LAYOUT' ? '2. Drawings' : '2. Rooms and devices (survey)'} actions={<Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => set({ floors: [...f.floors, blankFloor(f.floors.length)] })}>{f.source === 'LAYOUT' ? 'Add another drawing' : 'Add floor / area'}</Button>}>
         <p className="mb-3 text-xs text-slate-500">Two ways to fill a floor, and you can mix them. <b>Rooms:</b> count each type of room and the quantities are worked out from the rules (leave the area blank to use a typical size). <b>Devices:</b> type the quantities you already know, such as 12 dome cameras, with no rooms or area needed. A device you enter replaces the calculated count, and its accessories (cable, junction boxes, recorders, switches) are still added. Entries are the doors in and out of the floor.</p>
         <div className="space-y-4">
           {f.floors.map((fl, i) => (
             <div key={i} className="rounded-md border border-slate-200 p-3">
               <div className="mb-2 flex flex-wrap items-end gap-2">
-                <Field label="Floor" className="w-56"><Input value={fl.name} onChange={(e) => setFloor(i, { name: e.target.value })} /></Field>
+                <Field label={f.byFloor ? 'Floor' : 'Floor / area'} className="w-56"><Input value={fl.name} onChange={(e) => setFloor(i, { name: e.target.value })} /></Field>
                 <Field label="Entries / exits" className="w-32"><Input type="number" min={0} value={fl.entries} onChange={(e) => setFloor(i, { entries: Number(e.target.value) || 0 })} /></Field>
                 <div className="ml-auto flex gap-1">
                   <Button size="sm" variant="ghost" onClick={() => copyFloor(i)}>Copy floor</Button>
@@ -267,7 +272,7 @@ export function TakeoffEditor() {
                 <div className="mb-3">
                   <LayoutPanel floorName={fl.name} layout={fl.layout} systems={f.systems} sysMeta={sysMeta}
                     onLayout={(l) => setFloor(i, { layout: l })}
-                    onRooms={(rs) => setFloor(i, { rooms: [...fl.rooms, ...rs.map((r) => ({ type: roomTypes.some((x) => x.value === r.type) ? r.type : roomTypes.some((x) => x.value === 'OTHER') ? 'OTHER' : roomTypes[0]?.value ?? r.type, count: r.count, areaSqm: r.areaSqm, label: r.label }))] })} />
+                    onRooms={(rs) => setFloor(i, (cur) => ({ rooms: [...cur.rooms.filter((r) => !r.fromDrawing), ...rs.map((r) => ({ type: roomTypes.some((x) => x.value === r.type) ? r.type : roomTypes.some((x) => x.value === 'OTHER') ? 'OTHER' : roomTypes[0]?.value ?? r.type, count: r.count, areaSqm: r.areaSqm, label: r.label, fromDrawing: true }))] }))} />
                 </div>
               )}
               {fl.rooms.length > 0 && <table className="w-full text-sm">
@@ -327,7 +332,7 @@ export function TakeoffEditor() {
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead><tr className="border-b text-left text-xs text-slate-500">
-                  <th className="py-1.5">Component / item</th><th className="w-20 text-right">Qty</th><th className="w-14 pl-2">Unit</th><th>By floor</th>
+                  <th className="py-1.5">Component / item</th><th className="w-20 text-right">Qty</th><th className="w-14 pl-2">Unit</th><th>{f.byFloor ? 'By floor' : 'By area / drawing'}</th>
                   <th className="w-28 text-right">Supply rate</th><th className="w-28 text-right">Install rate</th><th className="w-32 text-right">Amount</th><th className="w-8" />
                 </tr></thead>
                 <tbody>
@@ -479,7 +484,7 @@ function RuleModal({ rule, meta, onClose }: { rule: Partial<Rule>; meta: Meta; o
 
 type SysText = { lead: string; points: string[] };
 type GenCfg = {
-  defaults: { projectType: string; region: 'INDIA' | 'GLOBAL'; designStandard: string; layout: 'landscape' | 'portrait'; usdRate: number | null; validityDays: number };
+  defaults: { projectType: string; region: 'INDIA' | 'GLOBAL'; designStandard: string; layout: 'landscape' | 'portrait'; usdRate: number | null; validityDays: number; byFloor: boolean };
   systems: string[];
   roomTypes: { value: string; label: string; area: number }[];
   proposal: { tagline: string; closing: string; systemText: Record<string, SysText>; assumptions: string[]; exclusions: string[] };
@@ -523,6 +528,7 @@ export function QuoteGeneratorSettingsPage() {
             <Field label="Proposal layout" hint="A4. Users can still switch it beside the proposal button"><Select disabled={!edit} value={d.defaults.layout} onChange={(e) => setDef({ layout: e.target.value as 'landscape' | 'portrait' })} options={[{ value: 'landscape', label: 'A4 landscape' }, { value: 'portrait', label: 'A4 portrait' }]} /></Field>
             <Field label="Quotation validity (days)"><Input type="number" min={1} max={365} disabled={!edit} value={d.defaults.validityDays} onChange={(e) => setDef({ validityDays: Number(e.target.value) })} /></Field>
           </div>
+          <label className="mt-3 flex items-center gap-2 text-sm"><input type="checkbox" disabled={!edit} checked={d.defaults.byFloor} onChange={(e) => setDef({ byFloor: e.target.checked })} /> Show quantities floor by floor (off: project totals only)</label>
         </Card>
         <Card title="Systems offered" actions={edit && <Button size="sm" onClick={() => setD({ ...d, systems: all.map((s) => s.code) })}>All 15</Button>}>
           <div className="grid gap-1.5 sm:grid-cols-2">

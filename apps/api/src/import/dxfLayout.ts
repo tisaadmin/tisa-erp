@@ -65,6 +65,54 @@ const ROOM_WORDS: [string, RegExp][] = [
 ];
 export const guessRoomType = (label: string) => ROOM_WORDS.find(([, re]) => re.test(label))?.[0] ?? null;
 
+/** Size written under or beside a room name: 12'0" x 14'6", 3.6 x 4.2, 3600x4200, 15.5 SQM, 180 sq ft. Returns m², or null. */
+export function areaFromText(t: string): number | null {
+  const s = t.replace(/[’′]/g, "'").replace(/[”″]/g, '"');
+  let m = s.match(/(\d+(?:\.\d+)?)\s*(?:sq\.?\s*m(?:tr|eter|etre)?s?\b|sqm\b|m2\b|m²)/i);
+  if (m) return Number(m[1]);
+  m = s.match(/(\d+(?:\.\d+)?)\s*(?:sq\.?\s*f(?:ee)?t|sft\b|sqft\b)/i);
+  if (m) return Math.round(Number(m[1]) * 0.0929 * 10) / 10;
+  m = s.match(/(\d+)\s*'\s*-?\s*(?:(\d+(?:\.\d+)?)\s*"?)?\s*[xX×*]\s*(\d+)\s*'\s*-?\s*(?:(\d+(?:\.\d+)?)\s*"?)?/);
+  if (m) {
+    const ft = (f: string, i?: string) => Number(f) + (i ? Number(i) / 12 : 0);
+    return Math.round(ft(m[1], m[2]) * ft(m[3], m[4]) * 0.0929 * 10) / 10;
+  }
+  m = s.match(/(\d+(?:\.\d+)?)\s*(mm|m)?\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*(mm|m)?/);
+  if (m) {
+    const a = Number(m[1]), b = Number(m[3]), unit = (m[2] || m[4] || '').toLowerCase();
+    if (!a || !b) return null;
+    if (unit === 'mm' || (a > 100 && b > 100)) return Math.round((a * b) / 1e5) / 10;
+    if (unit === 'm' || m[1].includes('.') || m[3].includes('.') || (a <= 8 && b <= 8)) return Math.round(a * b * 10) / 10;
+    if (a <= 60 && b <= 60) return Math.round(a * b * 0.0929 * 10) / 10; // whole numbers like 12 x 14 on a plan are feet
+  }
+  return null;
+}
+
+const NOT_A_ROOM = /\b(plan|section|elevation|detail|notes?|legend|scale|drawing|title|revision|client|project|architect|consultant|sheet|key\s*map|layout|north|door|window|wall|column|beam|slab|level|ffl|sill|lintel|shaft)\b/i;
+
+/**
+ * Rooms from the words on a drawing (a PDF page, or a DXF with no room outlines): every name that reads like a room,
+ * with a size taken from the same text or from text just below or beside it. x and y are in the drawing's own units
+ * (y grows downwards); near is how close a size must be to its name, in those units.
+ */
+export function roomsFromText(items: { text: string; x: number; y: number }[], near: number): { label: string; type: string; areaSqm: number | null }[] {
+  const out: { label: string; type: string; areaSqm: number | null }[] = [];
+  for (const it of items) {
+    const t = it.text.trim();
+    if (t.length < 2 || t.length > 40 || NOT_A_ROOM.test(t)) continue;
+    const type = guessRoomType(t.replace(/\d.*$/, '').trim() || t);
+    if (!type) continue;
+    let area = areaFromText(t);
+    if (area == null) {
+      const close = items.filter((o) => o !== it && Math.abs(o.x - it.x) < near * 2.5 && o.y - it.y > -near * 0.3 && o.y - it.y < near * 1.6)
+        .sort((a, b) => Math.hypot(a.x - it.x, a.y - it.y) - Math.hypot(b.x - it.x, b.y - it.y));
+      for (const o of close) { const a = areaFromText(o.text); if (a != null) { area = a; break; } }
+    }
+    out.push({ label: t.replace(/\s+/g, ' '), type, areaSqm: area != null && area > 0.5 && area < 20000 ? area : null });
+  }
+  return out;
+}
+
 const cleanText = (t: string) => t
   .replace(/\\P/g, ' ').replace(/\\[A-Za-z][^;\\]*;/g, '').replace(/[{}]/g, '').replace(/%%[cdp]/gi, '').replace(/\s+/g, ' ').trim();
 
@@ -206,7 +254,15 @@ export function parseDxfLayout(text: string): DxfLayout {
     used.add(i);
     rooms.push({ label: l.text, type: guessRoomType(l.text), areaSqm: Math.round(polys[i].a * 10) / 10, centroid: centroid(polys[i].pts), polygon: polys[i].pts });
   }
-  if (!rooms.length) warnings.push('No rooms were found (closed outlines with a name inside). Add the rooms by hand, or mark devices on the drawing.');
+  if (!rooms.length) {
+    // no room outlines: fall back to the room names written on the plan (and any size written with them)
+    const h = mLabels.length ? mLabels.reduce((a, l) => a + l.h, 0) / mLabels.length : 0.3;
+    for (const r of roomsFromText(mLabels.map((l) => ({ text: l.text, x: l.x, y: -l.y })), Math.max(h * 3, 0.3))) {
+      const l = mLabels.find((x) => x.text === r.label)!;
+      rooms.push({ label: r.label, type: r.type, areaSqm: r.areaSqm ?? 0, centroid: { x: l.x, y: l.y }, polygon: [] });
+    }
+  }
+  if (!rooms.length) warnings.push('No rooms were found on the plan. Add the rooms by hand, or mark devices on the drawing.');
 
   // symbols: blocks placed several times inside the plan (doors and furniture included; the user picks which are devices)
   const groups = new Map<string, DxfSymbol>();

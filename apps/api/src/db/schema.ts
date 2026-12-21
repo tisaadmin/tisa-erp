@@ -484,7 +484,7 @@ export const estimationRules = pgTable('estimation_rules', {
   updatedAt: updatedAt(),
 }, (t) => [index().on(t.system)]);
 
-export type TakeoffRoom = { type: string; count: number; areaSqm?: number | null; label?: string | null };
+export type TakeoffRoom = { type: string; count: number; areaSqm?: number | null; label?: string | null; fromDrawing?: boolean };
 /** a device counted directly on the survey (no rooms or area needed); it replaces the calculated count of that component */
 export type TakeoffDevice = { system: string; component: string; qty: number; unit?: string | null };
 /** a device marked on the floor's drawing; x and y run 0–1 across and down the drawing image */
@@ -510,6 +510,8 @@ export const takeoffs = pgTable('takeoffs', {
   number: text().notNull().unique(),
   /** SURVEY | LAYOUT | BOQ */
   source: text().notNull().default('SURVEY'),
+  /** show quantities floor by floor on the quotation and proposal; off = project totals only */
+  byFloor: boolean().notNull().default(false),
   /** DRAFT | QUOTED */
   status: text().notNull().default('DRAFT'),
   clientId: text().references(() => clients.id),
