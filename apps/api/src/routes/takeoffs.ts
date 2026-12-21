@@ -4,6 +4,8 @@
  * one system per section with supply and installation rates, which then follows the usual approval / revision / order flow.
  */
 import { Router } from 'express';
+import multer from 'multer';
+import { parseClientBoq } from '../import/clientBoq';
 import { asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type Tx } from '../db';
@@ -44,6 +46,65 @@ r.get('/estimation/meta', requirePerm('quotations:view'), async (_req, res) => {
   };
   const systems = (await systemBrands(db)).map((s) => ({ ...s, offered: cfg.systems.includes(s.code), components: components(s.code) }));
   res.json({ projectTypes: PROJECT_TYPES, regions: REGIONS, standards: STANDARDS, roomTypes: cfg.roomTypes, defaults: cfg.defaults, systems });
+});
+
+// ───────── client BOQ → takeoff ─────────
+
+/** Which of the 15 systems a BOQ sheet or line belongs to, from its words. */
+const SYSTEM_WORDS: [string, RegExp][] = [
+  ['GSS', /gas\s*(based\s*)?suppress|fm\s*200|novec|clean\s*agent|inergen|aerosol/i],
+  ['FF', /fire\s*fight|sprinkler|hydrant|hose\s*reel|extinguisher|fire\s*pump|deluge/i],
+  ['FA', /fire\s*(alarm|detection)|\bfas\b|\bfdas\b|smoke\s*detector|heat\s*detector|manual\s*call|hooter|\bmcp\b|\bvesda\b/i],
+  ['PA', /public\s*address|\bpa\s*system|\bpava\b|voice\s*evac|ceiling\s*speaker|horn\s*speaker|amplifier|paging/i],
+  ['CCTV', /cctv|surveillance|camera|\bnvr\b|\bvms\b|video\s*record/i],
+  ['ACS', /access\s*control|card\s*reader|biometric|\bem\s*lock|magnetic\s*lock|door\s*controller|turnstile|boom\s*barrier/i],
+  ['WLD', /water\s*leak|leak\s*detect/i],
+  ['RRS', /rodent|pest\s*repel/i],
+  ['BMS', /building\s*management|\bbms\b|\bddc\b|bacnet|modbus|energy\s*meter/i],
+  ['LC', /lighting\s*control|dali|dimmer|occupancy\s*sensor|scene\s*controller|keypad/i],
+  ['AV', /audio\s*visual|\bav\b|projector|display|video\s*conferenc|vc\s*system|soundbar|\bhdmi\b/i],
+  ['TEL', /epabx|pabx|ip\s*pbx|telephon|\bip\s*phone|intercom|\bsip\b/i],
+  ['PHY', /physical\s*security|bollard|road\s*blocker|tyre\s*killer|metal\s*detector|x[-\s]?ray|baggage\s*scanner|uvss/i],
+  ['NET', /active\s*component|network\s*switch|\bswitch\b|router|firewall|access\s*point|wi-?fi|wireless|\bpoe\b|\bsfp\b/i],
+  ['PDN', /passive|structured\s*cabling|\bcat\s*6|\bcat6|\bcat\s*5|fiber|fibre|\bofc\b|patch\s*(panel|cord)|information\s*outlet|\bi\/?o\b|\brack\b|\blan\b|cable\s*manager/i],
+];
+const guessSystem = (text: string) => SYSTEM_WORDS.find(([, re]) => re.test(text))?.[0] ?? null;
+
+const boqUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
+/**
+ * Reads a client's BOQ workbook into takeoff floors: each line becomes a device quantity on its floor (from the floor-wise
+ * columns when the BOQ has them, else on one "As per BOQ" floor), under the system its sheet or words point to.
+ * Nothing is saved; the screen fills in and the user presses Calculate to match the inventory and price.
+ */
+r.post('/takeoffs/parse-boq', requirePerm('quotations:create'), boqUpload.single('file'), async (req, res) => {
+  if (!req.file) throw badRequest('Choose the BOQ file');
+  const doc = await parseClientBoq(req.file.buffer, req.file.originalname);
+  const floors = new Map<string, { name: string; entries: number; rooms: []; devices: { system: string; component: string; qty: number; unit: string | null }[] }>();
+  const floor = (name: string) => {
+    const nm = (name.trim() || 'As per BOQ').slice(0, 80), k = nm.toLowerCase();
+    if (!floors.has(k)) floors.set(k, { name: nm, entries: 0, rooms: [], devices: [] });
+    return floors.get(k)!;
+  };
+  const sheets: { sheet: string; system: string; code: string | null; lines: number; skipped: number }[] = [];
+  const unknown: string[] = [];
+  for (const sh of doc.sheets) {
+    const sheetCode = guessSystem(`${sh.system} ${sh.sheet}`);
+    let lines = 0, skipped = 0;
+    for (const l of sh.lines) {
+      if (!l.include || !(l.qty > 0)) { skipped++; continue; }
+      const code = sheetCode ?? guessSystem(`${l.section ?? ''} ${l.description}`);
+      if (!code) { unknown.push(l.description.slice(0, 80)); skipped++; continue; }
+      const parts = l.breakup && Object.values(l.breakup).some((v) => v > 0) ? Object.entries(l.breakup).filter(([, v]) => v > 0) : [['As per BOQ', l.qty] as [string, number]];
+      for (const [fl, q] of parts) floor(fl).devices.push({ system: code, component: l.description.replace(/\s+/g, ' ').trim().slice(0, 2000), qty: q, unit: l.unit || null });
+      lines++;
+    }
+    sheets.push({ sheet: sh.sheet, system: sh.system, code: sheetCode, lines, skipped });
+  }
+  const systems = [...new Set([...floors.values()].flatMap((f) => f.devices.map((d) => d.system)))];
+  if (!systems.length) throw badRequest('No BOQ lines with a quantity were found, or none could be placed under a system');
+  const warnings = [...doc.warnings];
+  if (unknown.length) warnings.push(`${unknown.length} line${unknown.length > 1 ? 's' : ''} could not be placed under a system and ${unknown.length > 1 ? 'were' : 'was'} left out: ${unknown.slice(0, 5).join('; ')}${unknown.length > 5 ? ' …' : ''}`);
+  res.json({ fileName: doc.fileName, project: doc.project, location: doc.location, systems, floors: [...floors.values()], sheets, warnings });
 });
 
 // ───────── quote generator settings (Settings → Quote Generator) ─────────
@@ -133,7 +194,7 @@ const takeoffSchema = z.object({
     name: z.string().trim().min(1, 'Name each floor').max(80), entries: z.coerce.number().int().min(0).default(0),
     rooms: z.array(z.object({ type: z.string().min(1), count: z.coerce.number().int().min(0), areaSqm: z.coerce.number().min(0).nullish().transform((v) => v || null), label: opt })).default([]),
     devices: z.array(z.object({
-      system: z.enum(SYSTEM_CODES), component: z.string().trim().min(1, 'Name each device').max(200), qty: z.coerce.number().min(0), unit: opt,
+      system: z.enum(SYSTEM_CODES), component: z.string().trim().min(1, 'Name each device').max(2000), qty: z.coerce.number().min(0), unit: opt,
     })).default([]),
   })).default([]),
   lines: z.array(lineSchema).optional(),
@@ -157,7 +218,7 @@ async function prepared(d: TakeoffIn, existing?: TakeoffLine[]) {
   let lines = (d.lines ?? existing ?? []) as TakeoffLine[];
   if (d.calculate || !lines.length) {
     const cfg = await generatorConfig();
-    lines = await buildTakeoff(db, { ...base, lines, roomAreas: Object.fromEntries(cfg.roomTypes.map((x) => [x.value, x.area])) });
+    lines = await buildTakeoff(db, { ...base, lines, source: d.source, roomAreas: Object.fromEntries(cfg.roomTypes.map((x) => [x.value, x.area])) });
   }
   const { calculate: _c, ...rest } = base;
   return { ...rest, lines: lines.filter((l) => base.systems.includes(l.system)) };

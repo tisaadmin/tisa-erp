@@ -260,3 +260,42 @@ test('takeoff: device quantities entered directly, with no rooms or area; access
   assert.equal(get('Surveillance monitor 32 inch').qty, 1);
   await ok('admin', 'DELETE', `/takeoffs/${t.id}`);
 });
+
+test('client BOQ → takeoff: lines placed under systems by floor, matched to inventory and priced, nothing added by the rules', async () => {
+  const ExcelJS = (await import('exceljs')).default;
+  const wb = new ExcelJS.Workbook();
+  const sheet = (name: string, lines: [number, string, number, number, string][]) => {
+    const ws = wb.addWorksheet(name);
+    ws.addRow(['Bill of Quantities']); ws.addRow(['Project Name : Harbour Offices']);
+    ws.addRow(['Sr. No.', 'Components Description', 'Ground Floor', 'First Floor', 'Total Qty.', 'UoM', 'Supply Rate (INR)', 'Installation Rate (INR)']);
+    for (const [sr, d, a, b, u] of lines) ws.addRow([sr, d, a, b, a + b, u, null, null]);
+  };
+  sheet('CCTV', [[1, 'Supply, installation, testing and commissioning of 2MP IP dome camera with IR, Hikvision or equivalent', 6, 4, 'Nos'],
+    [2, 'Supply and laying of a sealed lead acid battery for the guard hut', 1, 0, 'Nos']]);
+  sheet('Fire Alarm System', [[1, 'Addressable photoelectric smoke detector with base', 20, 15, 'Nos']]);
+  const fd = new FormData();
+  fd.append('file', new Blob([new Uint8Array(Buffer.from(await wb.xlsx.writeBuffer()))]), 'client-boq.xlsx');
+  const res = await fetch(`${base}/api/takeoffs/parse-boq`, { method: 'POST', body: fd, headers: { Authorization: `Bearer ${tokens.sales}` } });
+  const parsed = await res.json() as any;
+  assert.equal(res.status, 200, JSON.stringify(parsed));
+  assert.deepEqual(parsed.systems.sort(), ['CCTV', 'FA']);
+  assert.deepEqual(parsed.floors.map((f: any) => f.name), ['Ground Floor', 'First Floor']);
+  const t = await ok('sales', 'POST', '/takeoffs', {
+    source: 'BOQ', clientId: ctx.client.id, subject: 'Harbour Offices', projectType: 'COMMERCIAL', region: 'INDIA', designStandard: 'EN54',
+    systems: parsed.systems, brands: {}, floors: parsed.floors, calculate: true,
+  });
+  assert.equal(t.lines.length, 3, 'only the BOQ lines: no recorders, disks or panels added');
+  const dome = t.lines.find((l: any) => /dome camera/i.test(l.component));
+  assert.equal(dome.qty, 10);
+  assert.deepEqual(dome.breakup, { 'Ground Floor': 6, 'First Floor': 4 });
+  assert.ok(dome.itemId && dome.supplyRate > 0, 'matched to the inventory camera and priced');
+  assert.match(dome.description, /^Supply, installation/, "the client's wording is kept");
+  const smoke = t.lines.find((l: any) => /smoke detector/i.test(l.component));
+  assert.equal(smoke.itemId, ctx.smoke.id);
+  assert.equal(smoke.qty, 35);
+  const battery = t.lines.find((l: any) => /battery/i.test(l.component));
+  assert.ok(battery.flags.includes('NO_ITEM'), 'a line with no inventory item is flagged for a rate');
+  const q = await ok('sales', 'POST', `/takeoffs/${t.id}/quotation`);
+  const full = await ok('sales', 'GET', `/quotations/${q.id}`);
+  assert.equal(full.items.length, 3);
+});

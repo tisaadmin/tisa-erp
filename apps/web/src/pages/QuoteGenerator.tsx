@@ -3,9 +3,9 @@
  * floors and rooms from the survey, and the priced lines the quantity rules make from them → a project quotation and an
  * A4 proposal. Settings → Quantity rules holds the norms the counts come from.
  */
-import { AlertTriangle, Calculator, FileSignature, Plus, Save, Trash2, Wand2 } from 'lucide-react';
+import { AlertTriangle, Calculator, FileSignature, Map as MapIcon, Upload, Plus, Save, Trash2, Wand2 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Combo } from '../components/Combo';
 import { ProposalButton } from '../components/ProposalButton';
@@ -50,7 +50,11 @@ export function TakeoffsPage() {
     <div>
       <PageHeader title="Quote Generator" subtitle="Survey, layout or BOQ → takeoff → quotation and proposal" actions={<>
         {can('settings:view') && <Link to="/settings/quantity-rules"><Button icon={<Calculator className="size-4" />}>Quantity rules</Button></Link>}
-        {can('quotations:create') && <Link to="/takeoffs/new"><Button variant="primary" icon={<Plus className="size-4" />}>New takeoff</Button></Link>}
+        {can('quotations:create') && <>
+          <Link to="/takeoffs/new?from=boq"><Button icon={<Upload className="size-4" />}>From client BOQ</Button></Link>
+          <Link to="/takeoffs/new?from=layout"><Button icon={<MapIcon className="size-4" />}>From layout</Button></Link>
+          <Link to="/takeoffs/new"><Button variant="primary" icon={<Plus className="size-4" />}>From survey</Button></Link>
+        </>}
       </>} />
       <Card pad={false}>
         <div className="border-b border-slate-100 p-3"><SearchBox value={q.search} onChange={(v) => setQ({ ...q, search: v, page: 1 })} placeholder="Search number, project, client or lead…" /></div>
@@ -79,8 +83,10 @@ export function TakeoffEditor() {
   const existing = useGet<any>(id ? `/takeoffs/${id}` : null);
   const items = useItems();
   const leads = useGet<Page<any>>('/leads', { pageSize: 500 });
+  const [sp] = useSearchParams();
+  const startFrom = sp.get('from') === 'boq' ? 'BOQ' : sp.get('from') === 'layout' ? 'LAYOUT' : 'SURVEY';
   const [f, setF] = useState<Form>({
-    source: 'SURVEY', clientId: null, siteId: null, leadId: null, subject: '', notes: '', projectType: 'VILLA', region: 'INDIA', designStandard: 'EN54',
+    source: startFrom, clientId: null, siteId: null, leadId: null, subject: '', notes: '', projectType: 'VILLA', region: 'INDIA', designStandard: 'EN54',
     exchangeRate: null, systems: [], brands: {}, floors: [blankFloor(0)], lines: [],
   });
   const [partyKind, setPartyKind] = useState<'client' | 'lead'>('client');
@@ -102,6 +108,18 @@ export function TakeoffEditor() {
   }, [id, meta.data]);
 
   const set = (p: Partial<Form>) => setF((x) => ({ ...x, ...p }));
+  // client BOQ: each line becomes a device quantity on its floor; Calculate then matches the inventory and prices it
+  const [boqInfo, setBoqInfo] = useState<{ fileName: string; sheets: { sheet: string; system: string; code: string | null; lines: number; skipped: number }[]; warnings: string[] } | null>(null);
+  const uploadBoq = async (file: File) => {
+    setBusy('boq');
+    try {
+      const fd = new FormData(); fd.append('file', file);
+      const r = await api<{ fileName: string; project: string | null; systems: string[]; floors: Floor[]; sheets: NonNullable<typeof boqInfo>['sheets']; warnings: string[] }>('/takeoffs/parse-boq', { form: fd });
+      setF((x) => ({ ...x, source: 'BOQ', systems: [...new Set([...x.systems, ...r.systems])], floors: r.floors, lines: [], subject: x.subject || r.project || '' }));
+      setBoqInfo(r);
+      toast.success(`${r.floors.reduce((a, fl) => a + (fl.devices?.length ?? 0), 0)} BOQ lines read. Check the systems, then press Calculate quantities.`);
+    } catch (e) { toast.error((e as Error).message); } finally { setBusy(null); }
+  };
   const currency = f.region === 'GLOBAL' ? 'USD' : 'INR';
   const fx = currency === 'INR' ? 1 : Number(f.exchangeRate) || 0;
   const sysMeta = (code: string) => meta.data?.systems.find((s) => s.code === code);
@@ -176,6 +194,29 @@ export function TakeoffEditor() {
         </>} />
 
       <Card title="1. Project setup">
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <span className="label mb-0 mr-1">Start from</span>
+          {([['SURVEY', 'Site survey'], ['BOQ', 'Client BOQ'], ['LAYOUT', 'Layout drawing']] as const).map(([v, l]) => (
+            <button key={v} type="button" onClick={() => set({ source: v })} className={cx('rounded-full border px-3 py-1 text-sm', f.source === v ? 'border-brand-500 bg-brand-50 font-medium text-brand-800' : 'border-slate-300 text-slate-600 hover:bg-slate-50')}>{l}</button>
+          ))}
+        </div>
+        {f.source === 'BOQ' && (
+          <div className="mb-4 rounded-md border border-dashed border-slate-300 bg-slate-50 p-3 text-sm">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 font-medium hover:bg-slate-50">
+                <Upload className="size-4" />{busy === 'boq' ? 'Reading…' : boqInfo ? 'Upload another BOQ' : "Upload the client's BOQ (Excel)"}
+                <input type="file" accept=".xlsx,.xlsm,.xls" className="hidden" onChange={(e) => { const fl = e.target.files?.[0]; e.target.value = ''; if (fl) uploadBoq(fl); }} />
+              </label>
+              <span className="text-slate-500">Each line keeps the client's wording and quantity. Calculate matches it to your inventory and fills in your supply and installation rates. Nothing is added by the quantity rules.</span>
+            </div>
+            {boqInfo && (
+              <div className="mt-2 text-xs text-slate-600">
+                <b>{boqInfo.fileName}</b>: {boqInfo.sheets.map((sh) => `${sh.sheet} → ${sh.code ? sysMeta(sh.code)?.name : 'by line'} (${sh.lines} line${sh.lines === 1 ? '' : 's'}${sh.skipped ? `, ${sh.skipped} skipped` : ''})`).join(' · ')}
+                {boqInfo.warnings.map((w, i) => <div key={i} className="mt-1 text-amber-700">{w}</div>)}
+              </div>
+            )}
+          </div>
+        )}
         <div className="grid gap-3 md:grid-cols-4">
           <Field label="Quote for"><Select value={partyKind} onChange={(e) => setPartyKind(e.target.value as 'client' | 'lead')} options={[{ value: 'client', label: 'A client' }, { value: 'lead', label: 'A lead' }]} /></Field>
           {partyKind === 'client'
@@ -208,7 +249,7 @@ export function TakeoffEditor() {
         </div>
       </Card>
 
-      <Card title="2. Floors, rooms and devices (survey)" actions={<Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => set({ floors: [...f.floors, blankFloor(f.floors.length)] })}>Add floor</Button>}>
+      <Card title={f.source === 'BOQ' ? '2. BOQ lines by floor' : '2. Floors, rooms and devices (survey)'} actions={<Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => set({ floors: [...f.floors, blankFloor(f.floors.length)] })}>Add floor</Button>}>
         <p className="mb-3 text-xs text-slate-500">Two ways to fill a floor, and you can mix them. <b>Rooms:</b> count each type of room and the quantities are worked out from the rules (leave the area blank to use a typical size). <b>Devices:</b> type the quantities you already know, such as 12 dome cameras, with no rooms or area needed. A device you enter replaces the calculated count, and its accessories (cable, junction boxes, recorders, switches) are still added. Entries are the doors in and out of the floor.</p>
         <div className="space-y-4">
           {f.floors.map((fl, i) => (

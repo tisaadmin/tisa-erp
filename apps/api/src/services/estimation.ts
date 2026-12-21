@@ -281,6 +281,34 @@ export function pickItem(component: string, ruleItemId: string | null, brand: st
   return (b ? best(pool.filter((i) => (i.brand ?? '').toLowerCase() === b)) : undefined) ?? byId ?? best(pool);
 }
 
+/**
+ * How well an item fits a client's BOQ line. BOQ descriptions are long ("Supply, installation and testing of 2 MP IP dome
+ * camera with IR …"), so this asks the other way round: how many of the item's words appear in the description. A number in the
+ * item that the description does not have (4 MP against 2 MP, 24 port against 48) rules the item out.
+ */
+export function boqScore(description: string, item: { name: string; model?: string | null }) {
+  const have = new Set(itemTokens(description));
+  const want = [...new Set(itemTokens(item.name))];
+  if (want.length < 2) return 0;
+  if (want.some((w) => /^\d/.test(w) && !have.has(w))) return 0;
+  const hit = want.filter((w) => have.has(w)).length;
+  const model = item.model ? itemTokens(item.model).join('') : '';
+  const bonus = model.length > 3 && itemTokens(description).join('').includes(model) ? 0.3 : 0;
+  return hit < 2 ? 0 : hit / want.length + bonus + hit * 0.01;
+}
+
+export function pickBoqItem(description: string, brand: string | null | undefined, pool: ItemRow[]) {
+  const b = brand?.trim().toLowerCase() || null;
+  const best = (cands: ItemRow[]) => {
+    let top: { it: ItemRow; s: number } | null = null;
+    for (const it of cands) { const s = boqScore(description, it); if (s >= 0.7 && (!top || s > top.s)) top = { it, s }; }
+    return top;
+  };
+  // the brand written in the line wins, then the chosen brand, then the best fit
+  const named = pool.filter((i) => i.brand && itemTokens(description).includes(itemTokens(i.brand).join(' ')));
+  return (best(named) ?? (b ? best(pool.filter((i) => (i.brand ?? '').toLowerCase() === b)) : null) ?? best(pool))?.it;
+}
+
 /** Category id per generator system code (by code, else by name). */
 export async function systemCategoryIds(db: DbOrTx) {
   const cats = await db.select().from(systemCategories);
@@ -303,9 +331,12 @@ export async function buildTakeoff(db: DbOrTx, t: {
   currency: string; exchangeRate: number | null; lines?: TakeoffLine[];
   /** typical area per room type (Settings → Quote Generator), used when a room has no area */
   roomAreas?: Record<string, number>;
+  /** BOQ: the client's lines are the quantities (no rules, no accessories added) and keep the client's wording */
+  source?: string;
 }) {
+  const boq = t.source === 'BOQ';
   await ensureDefaultRules(db);
-  const rules = await db.select().from(estimationRules).where(eq(estimationRules.active, true));
+  const rules = boq ? [] : await db.select().from(estimationRules).where(eq(estimationRules.active, true));
   const counted = countTakeoff({ floors: t.floors, systems: t.systems, projectType: t.projectType, standard: t.designStandard, roomAreas: t.roomAreas }, rules);
   const catIds = await systemCategoryIds(db);
   const ruleItemIds = counted.map((c) => c.itemId).filter((x): x is string => !!x);
@@ -316,8 +347,10 @@ export async function buildTakeoff(db: DbOrTx, t: {
   const fx = t.currency === 'INR' ? 1 : Number(t.exchangeRate) || 0;
   const conv = (inr: number) => (t.currency === 'INR' ? r2(inr) : fx ? r2(inr / fx) : 0);
   const prev = new Map((t.lines ?? []).filter((l) => !l.manual).map((l) => [l.key, l]));
+  let everything: ItemRow[] | null = null; // BOQ lines in a system with no match look through the whole inventory
 
-  const lines: TakeoffLine[] = counted.map((c) => {
+  const lines: TakeoffLine[] = [];
+  for (const c of counted) {
     const key = `${c.system}|${ck(c.component)}`;
     const old = prev.get(key);
     const flags: string[] = [];
@@ -326,21 +359,25 @@ export async function buildTakeoff(db: DbOrTx, t: {
       line = { ...old, qty: c.qty, breakup: c.breakup, ruleIds: c.ruleIds, unit: old.unit || c.unit };
     } else {
       const catPool = pool.filter((i) => i.categoryId === catIds.get(c.system) || i.id === c.itemId);
-      const it = pickItem(c.component, c.itemId, t.brands[c.system], catPool);
+      let it = boq ? pickBoqItem(c.component, t.brands[c.system], catPool) : pickItem(c.component, c.itemId, t.brands[c.system], catPool);
+      if (boq && !it) {
+        everything ??= await db.select(cols).from(items).where(eq(items.active, true));
+        it = pickBoqItem(c.component, t.brands[c.system], everything);
+      }
       line = {
-        key, system: c.system, component: c.component, unit: it?.unit ?? c.unit, itemId: it?.id ?? null, brand: it?.brand ?? null,
-        description: it ? `${it.name}${it.brand ? ` — ${it.brand}` : ''}${it.model ? ` ${it.model}` : ''}` : c.component,
+        key, system: c.system, component: c.component, unit: boq ? c.unit : it?.unit ?? c.unit, itemId: it?.id ?? null, brand: it?.brand ?? null,
+        description: boq ? c.component : it ? `${it.name}${it.brand ? ` — ${it.brand}` : ''}${it.model ? ` ${it.model}` : ''}` : c.component,
         qty: c.qty, breakup: c.breakup, supplyRate: it ? conv(Number(it.salePrice)) : 0, installRate: it ? conv(Number(it.installPrice)) : 0,
         costRate: it ? Number(it.purchasePrice) || null : null, ruleIds: c.ruleIds,
       };
       if (!it) flags.push('NO_ITEM');
-      else if (it.id !== c.itemId && componentScore(c.component, it) < 0.99) flags.push('CLOSEST_MATCH');
+      else if (boq ? boqScore(c.component, it) < 1 : it.id !== c.itemId && componentScore(c.component, it) < 0.99) flags.push('CLOSEST_MATCH');
       if (it && t.brands[c.system] && (it.brand ?? '').toLowerCase() !== t.brands[c.system].toLowerCase()) flags.push('OTHER_BRAND');
     }
     if (!line.supplyRate) flags.push('NO_RATE');
     if (t.currency !== 'INR' && !fx) flags.push('NO_EXCHANGE_RATE');
-    return { ...line, flags };
-  });
+    lines.push({ ...line, flags });
+  }
   for (const m of (t.lines ?? []).filter((l) => l.manual && t.systems.includes(l.system))) lines.push(m);
   return lines;
 }
