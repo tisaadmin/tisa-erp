@@ -8,7 +8,8 @@ import path from 'node:path';
 import PDFDocument from 'pdfkit';
 import { asc, eq, inArray } from 'drizzle-orm';
 import { db } from '../db';
-import { estimationRules, quotationItems, quotations, takeoffs, type TakeoffLine } from '../db/schema';
+import { attachments, estimationRules, quotationItems, quotations, takeoffs, type TakeoffLayout, type TakeoffLine } from '../db/schema';
+import { absPath } from '../lib/files';
 import { fmtDate } from '../lib/dates';
 import { notFound } from '../lib/http';
 import { getCompany } from './company';
@@ -210,24 +211,35 @@ export async function proposalPdf(id: string, layoutIn?: ProposalLayout) {
   };
   row('Supply', fmt(supplyTotal), gy + 32); row('Installation', fmt(installTotal), gy + 48); row('Total', fmt(supplyTotal + installTotal), gy + 66, true);
 
+  // floors with a drawing and devices marked on it (layout option)
+  const drawn = (t?.floors ?? []).filter((f) => f.layout?.imageId).map((f) => f as typeof f & { layout: TakeoffLayout });
+  const drawingFiles = new Map<string, Buffer>();
+  for (const f of drawn) {
+    const a = await db.query.attachments.findFirst({ where: eq(attachments.id, f.layout.imageId) });
+    if (a) { try { drawingFiles.set(f.layout.imageId, fs.readFileSync(absPath(a.path))); } catch { /* file missing on this server */ } }
+  }
+
   // ── 3. contents & snapshot ──
   y = newPage('Contents & Project Snapshot', 'What this document covers and what is being delivered, floor by floor');
   const contents: [string, string][] = [
     ['Cover letter', 'Solution design and key considerations'], ['Contents & project snapshot', 'Devices floor by floor'],
-    ['Design considerations', 'The thinking behind each system'], ['Commercial estimate', 'Value by system, supply and installation'],
+    ['Design considerations', 'The thinking behind each system'],
+    ...(drawn.length ? [['Layouts', `Devices marked on ${drawn.length === 1 ? 'the drawing' : `${drawn.length} drawings`}`] as [string, string]] : []),
+    ['Commercial estimate', 'Value by system, supply and installation'],
     ['Bill of quantities', 'Every line with supply and installation rates'], ['Assumptions & exclusions', 'What the proposal is based on and what it leaves out'],
   ];
   // landscape: contents down the left, summary on the right; portrait: contents in two columns, summary below
   const cColW = P ? (W - 2 * M - 40) / 2 : 300;
   contents.forEach(([a, b], i) => {
-    const cx = P ? M + Math.floor(i / 3) * (cColW + 40) : M, yy = y + (P ? i % 3 : i) * 62;
+    const perCol = Math.ceil(contents.length / 2);
+    const cx = P ? M + Math.floor(i / perCol) * (cColW + 40) : M, yy = y + (P ? i % perCol : i) * (P ? 62 : contents.length > 6 ? 54 : 62);
     doc.font('Helvetica-Bold').fontSize(20).fillColor(ORANGE).text(String(i + 1).padStart(2, '0'), cx, yy);
     doc.font('Helvetica-Bold').fontSize(11.5).fillColor(INK).text(a, cx + 52, yy + 2);
     doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(b, cx + 52, yy + 19);
     doc.moveTo(cx + 52, yy + 40).lineTo(cx + cColW, yy + 40).lineWidth(0.5).strokeColor(LINE).stroke();
   });
   const tx = P ? M : M + 340, tw = W - M - tx;
-  if (P) y += 3 * 62 + 30;
+  if (P) y += Math.ceil(contents.length / 2) * 62 + 30;
   doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text('Device summary by floor', tx, y);
   doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(t ? `From the ${t.source.toLowerCase()} on takeoff ${t.number}` : 'From the bill of quantities', tx, doc.y + 2);
   const cols = picks.slice(0, 6);
@@ -285,6 +297,48 @@ export async function proposalPdf(id: string, layoutIn?: ProposalLayout) {
       py = doc.y + 8;
     }
   });
+
+  // ── 4b. layouts: each drawing with its marked devices and a legend ──
+  const SYS_COLOR: Record<string, string> = { CCTV: '#1F6FB2', FA: '#D33A2C', PA: '#7B4FB5', ACS: '#2E8B57', PDN: '#0F8C8C', NET: '#E8791E', BMS: '#6B6B6B', PHY: '#8B5A2B', TEL: '#C2185B', AV: '#5C6BC0', LC: '#C9A400', FF: '#B71C1C', GSS: '#00897B', WLD: '#0277BD', RRS: '#795548' };
+  for (const f of drawn) {
+    const img = drawingFiles.get(f.layout.imageId);
+    if (!img) continue;
+    const top = newPage(`Layout — ${f.name}`, `Indicative device positions${f.layout.kind === 'DXF' ? ' on the floor plan' : ' on the drawing'}  |  final positions follow the site survey`);
+    // legend: one number per device type, coloured by system
+    const kinds: { system: string; component: string; n: number; count: number }[] = [];
+    for (const m of f.layout.marks) {
+      let k = kinds.find((x) => x.system === m.system && x.component === m.component);
+      if (!k) { k = { system: m.system, component: m.component, n: kinds.length + 1, count: 0 }; kinds.push(k); }
+      k.count++;
+    }
+    const legendW = P ? W - 2 * M : 250, legendRows = Math.max(1, kinds.length);
+    const areaX = M, areaY = top, areaW = P ? W - 2 * M : W - 2 * M - legendW - 24;
+    const areaH = P ? H - top - 70 - Math.min(legendRows, 12) * 16 - 40 : H - top - 60;
+    const sc = Math.min(areaW / f.layout.width, areaH / f.layout.height);
+    const iw = f.layout.width * sc, ih = f.layout.height * sc, ix = areaX + (areaW - iw) / 2, iy = areaY;
+    doc.rect(ix - 1, iy - 1, iw + 2, ih + 2).lineWidth(0.5).strokeColor(LINE).stroke();
+    doc.image(img, ix, iy, { width: iw, height: ih });
+    const r = Math.max(5, Math.min(9, iw / 120));
+    for (const m of f.layout.marks) {
+      const k = kinds.find((x) => x.system === m.system && x.component === m.component)!;
+      const cxm = ix + m.x * iw, cym = iy + m.y * ih;
+      doc.circle(cxm, cym, r).fillOpacity(0.9).fillAndStroke(SYS_COLOR[m.system] ?? ORANGE, '#FFFFFF');
+      doc.fillOpacity(1).font('Helvetica-Bold').fontSize(r * 1.1).fillColor('#FFFFFF').text(String(k.n), cxm - r, cym - r * 0.55, { width: 2 * r, align: 'center', lineBreak: false });
+    }
+    let ly = P ? iy + ih + 24 : top;
+    const lx = P ? M : W - M - legendW;
+    doc.font('Helvetica-Bold').fontSize(11).fillColor(INK).text('Legend', lx, ly);
+    ly += 20;
+    if (!kinds.length) doc.font('Helvetica').fontSize(9).fillColor(GREY).text('No devices are marked on this drawing yet.', lx, ly, { width: legendW });
+    kinds.forEach((k, i) => {
+      const col = P ? i % 2 : 0, row = P ? Math.floor(i / 2) : i;
+      const x = lx + col * (legendW / 2), yy = ly + row * 18;
+      if (yy > H - 60) return;
+      doc.circle(x + 7, yy + 5, 6).fill(SYS_COLOR[k.system] ?? ORANGE);
+      doc.font('Helvetica-Bold').fontSize(7).fillColor('#FFFFFF').text(String(k.n), x + 1, yy + 2, { width: 12, align: 'center', lineBreak: false });
+      doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(`${k.component}  ×${k.count}`, x + 18, yy + 1, { width: (P ? legendW / 2 : legendW) - 22, height: 12, ellipsis: true, lineBreak: false });
+    });
+  }
 
   // ── 5. commercial estimate ──
   y = newPage('Commercial Estimate', `Value by system  |  ${q.currency === 'INR' ? 'INR, GST extra as applicable' : `US$ at 1 US$ = INR ${Number(q.exchangeRate ?? 0).toLocaleString('en-IN')}  |  exclusive of taxes & duties`}`);

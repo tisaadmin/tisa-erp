@@ -54,6 +54,7 @@ export const ROOM_TYPES = [
   { value: 'DATA_HALL', label: 'Data hall', area: 400 }, { value: 'UPS', label: 'UPS / battery room', area: 40 },
   { value: 'ELECTRICAL', label: 'Electrical room', area: 25 }, { value: 'PLANT', label: 'Plant room (HVAC / pumps)', area: 60 },
   { value: 'PARKING', label: 'Parking', area: 500 }, { value: 'OUTDOOR', label: 'Outdoor / lawn / perimeter', area: 300 },
+  { value: 'OTHER', label: 'Other room', area: 15 },
 ] as const;
 const ROOM_AREA = new Map<string, number>(ROOM_TYPES.map((r) => [r.value, r.area]));
 export const roomLabel = (v: string) => ROOM_TYPES.find((r) => r.value === v)?.label ?? v;
@@ -212,7 +213,8 @@ export function countTakeoff(p: { floors: TakeoffFloor[]; systems: string[]; pro
   }
   // devices entered directly: each replaces whatever the rules counted for that component, floor by floor
   const direct = new Map<string, { system: string; component: string; unit: string; floors: Map<string, number> }>();
-  for (const f of p.floors) for (const d of f.devices ?? []) {
+  const marked = (f: TakeoffFloor) => (f.layout?.marks ?? []).map((m) => ({ system: m.system, component: m.component, qty: 1, unit: null }));
+  for (const f of p.floors) for (const d of [...(f.devices ?? []), ...marked(f)]) {
     if (!p.systems.includes(d.system) || !(Number(d.qty) > 0) || !d.component.trim()) continue;
     const k = `${d.system}|${ck(d.component)}`;
     const e = direct.get(k) ?? { system: d.system, component: d.component.trim(), unit: d.unit?.trim() || '', floors: new Map() };

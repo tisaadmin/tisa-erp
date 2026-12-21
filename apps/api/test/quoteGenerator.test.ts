@@ -299,3 +299,43 @@ test('client BOQ → takeoff: lines placed under systems by floor, matched to in
   const full = await ok('sales', 'GET', `/quotations/${q.id}`);
   assert.equal(full.items.length, 3);
 });
+
+test('layout: a DXF gives rooms with areas and its device symbols; marks on the drawing count as devices and print in the proposal', async () => {
+  const { sampleDxf } = await import('./helpers/dxf');
+  const dxf = sampleDxf(
+    [{ label: 'MASTER BEDROOM', x: 0, y: 0, w: 5000, h: 4000 }, { label: 'TOILET 1', x: 5000, y: 0, w: 2000, h: 2500 }, { label: 'LIVING ROOM', x: 0, y: 4000, w: 8000, h: 6000 }],
+    [[1000, 1000], [3000, 6000], [6000, 8000], [7000, 9000]],
+  );
+  const fd = new FormData();
+  fd.append('file', new Blob([dxf]), 'ground-floor.dxf');
+  const res = await fetch(`${base}/api/takeoffs/parse-dxf`, { method: 'POST', body: fd, headers: { Authorization: `Bearer ${tokens.sales}` } });
+  const plan = await res.json() as any;
+  assert.equal(res.status, 200, JSON.stringify(plan));
+  assert.equal(plan.units, 'millimetres');
+  assert.deepEqual(plan.rooms.map((r: any) => [r.type, r.areaSqm]), [['BEDROOM', 20], ['TOILET', 5], ['LIVING', 48]]);
+  assert.deepEqual(plan.symbols.map((s: any) => [s.block, s.count]), [['CCTV_DOME', 4]]);
+
+  // the browser saves the drawing as an image; marks are kept on the floor
+  const sharp = (await import('sharp')).default;
+  const png = await sharp({ create: { width: 800, height: 600, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  const up = new FormData();
+  up.append('files', new Blob([new Uint8Array(png)], { type: 'image/png' }), 'ground-floor.png');
+  up.append('entityType', 'TAKEOFF_LAYOUT');
+  const img = await (await fetch(`${base}/api/attachments`, { method: 'POST', body: up, headers: { Authorization: `Bearer ${tokens.sales}` } })).json() as any;
+  const marks = [[0.2, 0.3], [0.4, 0.5], [0.6, 0.2], [0.8, 0.8]].map(([x, y]) => ({ x, y, system: 'CCTV', component: 'IP dome camera' }));
+  const t = await ok('sales', 'POST', '/takeoffs', {
+    source: 'LAYOUT', clientId: ctx.client.id, subject: 'Layout villa', projectType: 'VILLA', region: 'INDIA', designStandard: 'EN54', systems: ['CCTV', 'FA'], brands: {},
+    floors: [{ name: 'Ground Floor', entries: 0, rooms: plan.rooms.map((r: any) => ({ type: r.type, count: 1, areaSqm: r.areaSqm, label: r.label })),
+      layout: { kind: 'DXF', fileName: 'ground-floor.dxf', imageId: img[0].id, width: 800, height: 600, marks } }],
+    calculate: true,
+  });
+  const get = (c: string) => t.lines.find((l: any) => l.component === c);
+  assert.equal(get('IP dome camera').qty, 4, 'four marks, four cameras');
+  assert.ok(get('Addressable smoke detector').qty >= 2, 'rooms from the plan drive the fire alarm count');
+  assert.equal(get('Network video recorder 32 channel').qty, 1);
+  const q = await ok('sales', 'POST', `/takeoffs/${t.id}/quotation`);
+  const p = await call('sales', 'GET', `/quotations/${q.id}/proposal`);
+  assert.equal(p.status, 200);
+  const text = Buffer.from(p.data).toString('latin1');
+  assert.ok((text.match(/\/Subtype \/Image/g) ?? []).length >= 2, 'the drawing is placed in the proposal beside the logo');
+});

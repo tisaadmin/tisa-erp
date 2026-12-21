@@ -8,6 +8,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Combo } from '../components/Combo';
+import { LayoutPanel, type FloorLayout } from '../components/TakeoffLayout';
 import { ProposalButton } from '../components/ProposalButton';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, SearchBox, Select, Spinner, Status, Table, Textarea, cx } from '../components/ui';
 import { api } from '../lib/api';
@@ -22,7 +23,7 @@ type Meta = { projectTypes: Opt[]; regions: (Opt & { currency: string })[]; stan
   defaults?: { projectType: string; region: 'INDIA' | 'GLOBAL'; designStandard: string; usdRate: number | null } };
 type Room = { type: string; count: number; areaSqm: number | null; label?: string | null };
 type Device = { system: string; component: string; qty: number; unit?: string | null };
-type Floor = { name: string; entries: number; rooms: Room[]; devices?: Device[] };
+type Floor = { name: string; entries: number; rooms: Room[]; devices?: Device[]; layout?: FloorLayout | null };
 type Line = {
   key: string; system: string; component: string; description: string; unit: string; itemId: string | null; brand?: string | null; qty: number;
   breakup: Record<string, number> | null; supplyRate: number; installRate: number; costRate: number | null; ruleIds: string[]; manual?: boolean; edited?: boolean; flags?: string[];
@@ -155,7 +156,7 @@ export function TakeoffEditor() {
   const setFloor = (i: number, p: Partial<Floor>) => set({ floors: f.floors.map((x, j) => (j === i ? { ...x, ...p } : x)) });
   const setDevice = (i: number, k: number, p: Partial<Device>) => setFloor(i, { devices: (f.floors[i].devices ?? []).map((d, j) => (j === k ? { ...d, ...p } : d)) });
   const setRoom = (i: number, k: number, p: Partial<Room>) => setFloor(i, { rooms: f.floors[i].rooms.map((r, j) => (j === k ? { ...r, ...p } : r)) });
-  const copyFloor = (i: number) => set({ floors: [...f.floors, { ...f.floors[i], name: `${f.floors[i].name} (copy)`, rooms: f.floors[i].rooms.map((r) => ({ ...r })), devices: (f.floors[i].devices ?? []).map((d) => ({ ...d })) }] });
+  const copyFloor = (i: number) => set({ floors: [...f.floors, { ...f.floors[i], name: `${f.floors[i].name} (copy)`, rooms: f.floors[i].rooms.map((r) => ({ ...r })), devices: (f.floors[i].devices ?? []).map((d) => ({ ...d })), layout: null }] });
 
   // lines
   const setLine = (key: string, p: Partial<Line>) => set({ lines: f.lines.map((l) => (l.key === key ? { ...l, ...p, edited: true } : l)) });
@@ -249,7 +250,7 @@ export function TakeoffEditor() {
         </div>
       </Card>
 
-      <Card title={f.source === 'BOQ' ? '2. BOQ lines by floor' : '2. Floors, rooms and devices (survey)'} actions={<Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => set({ floors: [...f.floors, blankFloor(f.floors.length)] })}>Add floor</Button>}>
+      <Card title={f.source === 'BOQ' ? '2. BOQ lines by floor' : f.source === 'LAYOUT' ? '2. Floors and their drawings' : '2. Floors, rooms and devices (survey)'} actions={<Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => set({ floors: [...f.floors, blankFloor(f.floors.length)] })}>Add floor</Button>}>
         <p className="mb-3 text-xs text-slate-500">Two ways to fill a floor, and you can mix them. <b>Rooms:</b> count each type of room and the quantities are worked out from the rules (leave the area blank to use a typical size). <b>Devices:</b> type the quantities you already know, such as 12 dome cameras, with no rooms or area needed. A device you enter replaces the calculated count, and its accessories (cable, junction boxes, recorders, switches) are still added. Entries are the doors in and out of the floor.</p>
         <div className="space-y-4">
           {f.floors.map((fl, i) => (
@@ -262,6 +263,13 @@ export function TakeoffEditor() {
                   {f.floors.length > 1 && <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => set({ floors: f.floors.filter((_, j) => j !== i) })}>Remove</Button>}
                 </div>
               </div>
+              {(f.source === 'LAYOUT' || fl.layout) && (
+                <div className="mb-3">
+                  <LayoutPanel floorName={fl.name} layout={fl.layout} systems={f.systems} sysMeta={sysMeta}
+                    onLayout={(l) => setFloor(i, { layout: l })}
+                    onRooms={(rs) => setFloor(i, { rooms: [...fl.rooms, ...rs.map((r) => ({ type: roomTypes.some((x) => x.value === r.type) ? r.type : roomTypes.some((x) => x.value === 'OTHER') ? 'OTHER' : roomTypes[0]?.value ?? r.type, count: r.count, areaSqm: r.areaSqm, label: r.label }))] })} />
+                </div>
+              )}
               {fl.rooms.length > 0 && <table className="w-full text-sm">
                 <thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Room type</th><th className="w-24">Count</th><th className="w-36">Area each (m²)</th><th>Note</th><th className="w-8" /></tr></thead>
                 <tbody>

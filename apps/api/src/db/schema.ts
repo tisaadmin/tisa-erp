@@ -487,7 +487,11 @@ export const estimationRules = pgTable('estimation_rules', {
 export type TakeoffRoom = { type: string; count: number; areaSqm?: number | null; label?: string | null };
 /** a device counted directly on the survey (no rooms or area needed); it replaces the calculated count of that component */
 export type TakeoffDevice = { system: string; component: string; qty: number; unit?: string | null };
-export type TakeoffFloor = { name: string; entries: number; rooms: TakeoffRoom[]; devices?: TakeoffDevice[] };
+/** a device marked on the floor's drawing; x and y run 0–1 across and down the drawing image */
+export type TakeoffMark = { x: number; y: number; system: string; component: string };
+/** the floor's drawing (PDF page or DXF plan, kept as an image) with the devices marked on it; each mark counts as one device */
+export type TakeoffLayout = { kind: 'PDF' | 'DXF'; fileName: string; imageId: string; width: number; height: number; marks: TakeoffMark[] };
+export type TakeoffFloor = { name: string; entries: number; rooms: TakeoffRoom[]; devices?: TakeoffDevice[]; layout?: TakeoffLayout | null };
 export type TakeoffLine = {
   key: string; system: string; component: string; description: string; unit: string; itemId: string | null; brand?: string | null;
   qty: number; breakup: Record<string, number> | null;

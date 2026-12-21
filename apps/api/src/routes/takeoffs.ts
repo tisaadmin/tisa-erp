@@ -6,6 +6,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { parseClientBoq } from '../import/clientBoq';
+import { parseDxfLayout } from '../import/dxfLayout';
 import { asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type Tx } from '../db';
@@ -70,6 +71,7 @@ const SYSTEM_WORDS: [string, RegExp][] = [
 ];
 const guessSystem = (text: string) => SYSTEM_WORDS.find(([, re]) => re.test(text))?.[0] ?? null;
 
+const dxfUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 60 * 1024 * 1024, files: 1 } });
 const boqUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
 /**
  * Reads a client's BOQ workbook into takeoff floors: each line becomes a device quantity on its floor (from the floor-wise
@@ -105,6 +107,16 @@ r.post('/takeoffs/parse-boq', requirePerm('quotations:create'), boqUpload.single
   const warnings = [...doc.warnings];
   if (unknown.length) warnings.push(`${unknown.length} line${unknown.length > 1 ? 's' : ''} could not be placed under a system and ${unknown.length > 1 ? 'were' : 'was'} left out: ${unknown.slice(0, 5).join('; ')}${unknown.length > 5 ? ' …' : ''}`);
   res.json({ fileName: doc.fileName, project: doc.project, location: doc.location, systems, floors: [...floors.values()], sheets, warnings });
+});
+
+// ───────── layout drawing (DXF) → plan, rooms and symbols ─────────
+
+/** Reads a DXF floor plan: the drawing for marking, rooms with areas, and repeated symbols. Nothing is saved. */
+r.post('/takeoffs/parse-dxf', requirePerm('quotations:create'), dxfUpload.single('file'), async (req, res) => {
+  if (!req.file) throw badRequest('Choose the DXF file');
+  if (!/\.dxf$/i.test(req.file.originalname)) throw badRequest('Upload a .dxf file (for a .dwg, save it as DXF from AutoCAD first)');
+  const out = parseDxfLayout(req.file.buffer.toString('utf8'));
+  res.json({ fileName: req.file.originalname, ...out });
 });
 
 // ───────── quote generator settings (Settings → Quote Generator) ─────────
@@ -196,6 +208,10 @@ const takeoffSchema = z.object({
     devices: z.array(z.object({
       system: z.enum(SYSTEM_CODES), component: z.string().trim().min(1, 'Name each device').max(2000), qty: z.coerce.number().min(0), unit: opt,
     })).default([]),
+    layout: z.object({
+      kind: z.enum(['PDF', 'DXF']), fileName: z.string().max(300), imageId: z.string().min(1), width: z.number().positive(), height: z.number().positive(),
+      marks: z.array(z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), system: z.enum(SYSTEM_CODES), component: z.string().trim().min(1).max(300) })).max(5000).default([]),
+    }).nullish().transform((v) => v ?? null),
   })).default([]),
   lines: z.array(lineSchema).optional(),
   /** recount and reprice from the rules before saving */
