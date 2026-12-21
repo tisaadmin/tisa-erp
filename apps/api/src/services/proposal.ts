@@ -1,5 +1,5 @@
 /**
- * Proposal PDF for quote-generator quotations: an A3 landscape document in the format of the PT Villa Nairobi ELV proposal,
+ * Proposal PDF for quote-generator quotations: an A3 document, landscape or portrait, in the format of the PT Villa Nairobi ELV proposal,
  * carrying the Tisa logo — cover, cover letter, contents and floor snapshot, design considerations, commercial estimate,
  * bill of quantities, assumptions and exclusions, and a thank-you page. Layout drawings join it in a later phase.
  */
@@ -14,7 +14,8 @@ import { notFound } from '../lib/http';
 import { getCompany } from './company';
 import { GENERATOR_SYSTEMS, PROJECT_LEVEL, PROJECT_TYPES, standardLabel } from './estimation';
 
-const W = 1190.55, H = 841.89, M = 48;
+const M = 48;
+export type ProposalLayout = 'landscape' | 'portrait';
 /** Tisa brand: the logo's orange, a deeper burnt orange, soft peach tints, charcoal text. */
 const ORANGE = '#E8791E', DEEP = '#B85A10', AMBER = '#F09A4E', PEACH = '#FBD9BA', CREAM = '#FFF6EE', SAND = '#F6EFE8', INK = '#2B2B2B', GREY = '#6B6B6B', LINE = '#E9DFD5';
 
@@ -90,7 +91,9 @@ const SYSTEM_TEXT: Record<string, { short: string; lead: string; points: (std: s
 const sysByName = (name: string | null) => GENERATOR_SYSTEMS.find((s) => s.name === name);
 const sysCode = (name: string | null) => sysByName(name)?.code ?? '';
 
-export async function proposalPdf(id: string) {
+export async function proposalPdf(id: string, layout: ProposalLayout = 'landscape') {
+  const P = layout === 'portrait';
+  const W = P ? 841.89 : 1190.55, H = P ? 1190.55 : 841.89;
   const company = await getCompany();
   const q = await db.query.quotations.findFirst({ where: eq(quotations.id, id), with: { items: { orderBy: [asc(quotationItems.sortOrder)] }, client: true, lead: true, site: true } });
   if (!q) throw notFound('Quotation');
@@ -142,7 +145,7 @@ export async function proposalPdf(id: string) {
   for (const c of [...countable].sort((a, b) => b.qty - a.qty)) if (picks.length < 6 && !picks.includes(c)) picks.push(c);
   const keyStats = [...picks].sort((a, b) => b.qty - a.qty).slice(0, 6);
 
-  const doc = new PDFDocument({ size: 'A3', layout: 'landscape', margin: 0, bufferPages: true, autoFirstPage: false, info: { Title: `${project} — Proposal ${rev}`, Author: company.legalName || company.name } });
+  const doc = new PDFDocument({ size: 'A3', layout, margin: 0, bufferPages: true, autoFirstPage: false, info: { Title: `${project} — Proposal ${rev}`, Author: company.legalName || company.name } });
   const companyName = company.legalName || company.name;
 
   // ── helpers ──
@@ -150,10 +153,11 @@ export async function proposalPdf(id: string) {
     doc.rect(0, 0, W, 6).fill(ORANGE);
     const img = logo();
     if (img) doc.image(img, M, 26, { fit: [74, 32] });
-    doc.fillColor(INK).font('Helvetica-Bold').fontSize(24).text(title, M + 92, 26, { lineBreak: false });
-    doc.fillColor(GREY).font('Helvetica').fontSize(10.5).text(sub, M + 92, 56, { lineBreak: false });
-    doc.fillColor(GREY).font('Helvetica-Bold').fontSize(8).text(projectLine.toUpperCase(), W - M - 400, 30, { width: 400, align: 'right' });
-    doc.font('Helvetica').fontSize(8).text(`Proposal  |  ${rev}  |  ${date}`, W - M - 400, 44, { width: 400, align: 'right' });
+    const rw = P ? 230 : 400;
+    doc.fillColor(INK).font('Helvetica-Bold').fontSize(P ? 20 : 24).text(title, M + 92, P ? 28 : 26, { lineBreak: false });
+    doc.fillColor(GREY).font('Helvetica').fontSize(P ? 9.5 : 10.5).text(sub, M + 92, 56, { width: W - 2 * M - 92, height: 14, lineBreak: false, ellipsis: true });
+    doc.fillColor(GREY).font('Helvetica-Bold').fontSize(8).text(projectLine.toUpperCase(), W - M - rw, 30, { width: rw, align: 'right', height: 10, ellipsis: true });
+    doc.font('Helvetica').fontSize(8).text(`Proposal  |  ${rev}  |  ${date}`, W - M - rw, 44, { width: rw, align: 'right' });
     doc.moveTo(M, 84).lineTo(W - M, 84).lineWidth(0.6).strokeColor(LINE).stroke();
   };
   const newPage = (title: string, sub: string) => { doc.addPage(); header(title, sub); return 110; };
@@ -166,40 +170,45 @@ export async function proposalPdf(id: string) {
   // ── 1. cover ──
   doc.addPage();
   doc.rect(0, 0, W, H).fill(CREAM);
-  const px = W * 0.56;
-  doc.save().moveTo(px - 70, 0).lineTo(W, 0).lineTo(W, H).lineTo(px + 40, H).closePath().fill(AMBER).restore();
+  // landscape: an amber panel down the right; portrait: an amber band across the foot
+  const px = P ? W : W * 0.56, textW = P ? W - 2 * M - 20 : px - M - 120;
+  const [ox, oy] = P ? [W * 0.8, H * 0.8] : [W * 0.84, H * 0.3];
+  if (P) doc.save().moveTo(0, H * 0.68).lineTo(W, H * 0.6).lineTo(W, H).lineTo(0, H).closePath().fill(AMBER).restore();
+  else doc.save().moveTo(px - 70, 0).lineTo(W, 0).lineTo(W, H).lineTo(px + 40, H).closePath().fill(AMBER).restore();
   doc.save();
-  for (const r of [90, 170, 250, 330, 410]) doc.circle(W * 0.84, H * 0.3, r).lineWidth(0.8).strokeColor('#FFFFFF').strokeOpacity(0.55).stroke();
+  if (P) doc.rect(0, 0, W, H).clip();
+  for (const r of [90, 170, 250, 330, 410]) doc.circle(ox, oy, r).lineWidth(0.8).strokeColor('#FFFFFF').strokeOpacity(0.55).stroke();
   doc.restore();
-  doc.circle(W * 0.84, H * 0.3, 16).fill(DEEP);
+  doc.circle(ox, oy, 16).fill(DEEP);
   const img = logo();
   if (img) doc.image(img, M + 10, 70, { fit: [220, 90] });
   doc.fillColor(INK).font('Helvetica').fontSize(10).text(companyName, M + 10, 172);
   doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(`SOLUTION PROPOSAL  •  ${rev}  •  ${date.toUpperCase()}`, M + 10, 310);
   const title = systems.some((s) => ['FA', 'FF', 'GSS'].includes(s.code)) && systems.some((s) => ['CCTV', 'NET', 'PDN', 'ACS'].includes(s.code))
     ? 'Integrated Building Systems' : 'Integrated ELV Systems';
-  doc.font('Helvetica-Bold').fontSize(46).fillColor(INK).text(title, M + 10, 336, { width: px - M - 120, lineGap: -4 });
-  doc.font('Helvetica').fontSize(15).fillColor('#444444').text(systems.map((s) => SYSTEM_TEXT[s.code]?.short ?? s.name).join('  ·  '), M + 10, doc.y + 10, { width: px - M - 120 });
+  doc.font('Helvetica-Bold').fontSize(46).fillColor(INK).text(title, M + 10, 336, { width: textW, lineGap: -4 });
+  doc.font('Helvetica').fontSize(15).fillColor('#444444').text(systems.map((s) => SYSTEM_TEXT[s.code]?.short ?? s.name).join('  ·  '), M + 10, doc.y + 10, { width: textW });
   let cy = doc.y + 22;
   doc.moveTo(M + 10, cy).lineTo(M + 110, cy).lineWidth(1.5).strokeColor(INK).stroke();
-  doc.font('Helvetica-Bold').fontSize(17).fillColor(INK).text(projectLine, M + 10, cy + 18, { width: px - M - 120 });
+  doc.font('Helvetica-Bold').fontSize(17).fillColor(INK).text(projectLine, M + 10, cy + 18, { width: textW });
   if (forName) doc.font('Helvetica').fontSize(10.5).fillColor('#444444').text(`Prepared for ${forName}${forOrg && forOrg !== forName ? `, ${forOrg}` : ''}`, M + 10, doc.y + 4);
   doc.font('Helvetica-Bold').fontSize(8.5).fillColor(INK).text(companyName, M + 10, H - 80);
   doc.font('Helvetica').fontSize(8).fillColor(GREY).text('Confidential. Prepared exclusively for the client and project team.', M + 10, H - 66);
-  cy = H - 300;
-  for (const s of keyStats.slice(0, 4)) {
-    doc.font('Helvetica-Bold').fontSize(30).fillColor('#FFFFFF').text(String(s.qty), W - 380, cy, { width: 90, align: 'right' });
-    doc.font('Helvetica-Bold').fontSize(10).text(s.label, W - 280, cy + 12, { width: 240 });
-    cy += 52;
-  }
-  if (floorNames.length) {
-    doc.font('Helvetica-Bold').fontSize(30).fillColor('#FFFFFF').text(String(floorNames.length), W - 380, cy, { width: 90, align: 'right' });
-    doc.font('Helvetica-Bold').fontSize(10).text(floorNames.length === 1 ? 'Floor, one design' : 'Floors, one design', W - 280, cy + 12, { width: 240 });
-  }
+  const coverStats: [string, string][] = keyStats.slice(0, 4).map((s) => [String(s.qty), s.label]);
+  if (floorNames.length) coverStats.push([String(floorNames.length), floorNames.length === 1 ? 'Floor, one design' : 'Floors, one design']);
+  coverStats.forEach(([n, l], i) => {
+    // portrait: two columns in the amber band; landscape: one column in the panel
+    const sx = P ? M + 10 + (i % 2) * 330 : W - 380, sy = P ? H * 0.71 + Math.floor(i / 2) * 56 : H - 300 + i * 52;
+    doc.font('Helvetica-Bold').fontSize(30).fillColor('#FFFFFF').text(n, sx, sy, { width: 90, align: 'right' });
+    doc.font('Helvetica-Bold').fontSize(10).text(l, sx + 100, sy + 12, { width: P ? 210 : 240 });
+  });
 
   // ── 2. cover letter ──
   let y = newPage('Cover Letter', 'Solution design and key considerations');
-  const colW = 690, gx = M + colW + 50, gw = W - M - gx;
+  // landscape: the letter on the left and the at-a-glance card on the right; portrait: the card runs across the foot
+  const colW = P ? W - 2 * M : 690, gx = P ? M : M + colW + 50, gw = W - M - gx;
+  const glanceTop = P ? H - 400 : 100, glanceH = P ? 260 : H - 160;
+  const letterEnd = P ? glanceTop - 120 : H - 190;
   y = para(date, M, y, colW, 10.5);
   y = para([forName, forOrg !== forName ? forOrg : null, project, place].filter(Boolean).join('\n'), M, y + 12, colW);
   doc.font('Helvetica-Bold').fontSize(10.5).fillColor(INK).text(`Subject:  ${title} for ${project} — Solution Proposal (${rev})`, M, y + 12, { width: colW });
@@ -212,31 +221,36 @@ export async function proposalPdf(id: string) {
     doc.font('Helvetica-Bold').fontSize(10.5).fillColor(INK).text(`${s.name}. `, M, y + 8, { width: colW, continued: true, lineGap: 3 })
       .font('Helvetica').text(`${counts}${SYSTEM_TEXT[s.code]?.lead ?? ''}`, { lineGap: 3 });
     y = doc.y;
-    if (y > H - 190) break;
+    if (y > letterEnd) break;
   }
   y = para('We would welcome the opportunity to walk you through this proposal, and to schedule a site survey to finalise device positions before execution.', M, y + 10, colW);
   y = para('Yours sincerely,', M, y + 10, colW);
-  doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(`For ${companyName}`, M, H - 130);
-  doc.moveTo(M, H - 92).lineTo(M + 200, H - 92).lineWidth(0.6).strokeColor(INK).stroke();
-  doc.font('Helvetica').fontSize(9).fillColor(GREY).text('Authorised Signatory', M, H - 86);
+  const sigY = P ? glanceTop - 100 : H - 130, sigLine = P ? glanceTop - 46 : H - 92;
+  doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(`For ${companyName}`, M, sigY);
+  doc.moveTo(M, sigLine).lineTo(M + 200, sigLine).lineWidth(0.6).strokeColor(INK).stroke();
+  doc.font('Helvetica').fontSize(9).fillColor(GREY).text('Authorised Signatory', M, sigLine + 6);
   // at a glance
-  card(gx, 100, gw, H - 160, CREAM);
-  doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text('The proposal at a glance', gx + 22, 122);
-  let gy = 156;
+  card(gx, glanceTop, gw, glanceH, CREAM);
+  doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text('The proposal at a glance', gx + 22, glanceTop + 22);
   const glance: [string, string, string][] = keyStats.slice(0, 5).map((c) => [String(c.qty), c.label, GENERATOR_SYSTEMS.find((s) => s.code === c.system)?.name ?? '']);
   if (floorNames.length) glance.push([String(floorNames.length), 'Floors covered', floorNames.join(', ')]);
-  for (const [n, l, sub] of glance) {
-    doc.font('Helvetica-Bold').fontSize(26).fillColor(ORANGE).text(n, gx + 22, gy, { width: 70 });
-    doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(l, gx + 100, gy + 4, { width: gw - 122 });
-    doc.font('Helvetica').fontSize(8).fillColor(GREY).text(sub, gx + 100, doc.y + 2, { width: gw - 122 });
-    gy += 54;
-  }
-  gy += 6;
-  doc.moveTo(gx + 22, gy).lineTo(gx + gw - 22, gy).lineWidth(0.5).strokeColor(LINE).stroke();
-  doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK).text(`Investment (${q.currency === 'INR' ? 'excluding GST' : 'excluding taxes & duties'})`, gx + 22, gy + 12);
+  // portrait: stats in a 2-column grid with the investment on the right
+  const invW = P ? 220 : gw - 44, invX = P ? gx + gw - 22 - invW : gx + 22, statW = P ? (gw - 44 - invW - 40) / 2 : gw - 44;
+  let gy = glanceTop + 56;
+  glance.forEach(([n, l, sub], i) => {
+    const sx = gx + 22 + (P ? (i % 2) * statW : 0), sy = P ? glanceTop + 56 + Math.floor(i / 2) * 64 : gy;
+    doc.font('Helvetica-Bold').fontSize(26).fillColor(ORANGE).text(n, sx, sy, { width: 70 });
+    doc.font('Helvetica-Bold').fontSize(10).fillColor(INK).text(l, sx + (P ? 62 : 78), sy + 4, { width: statW - (P ? 70 : 88), height: 26 });
+    doc.font('Helvetica').fontSize(8).fillColor(GREY).text(sub, sx + (P ? 62 : 78), doc.y + 2, { width: statW - (P ? 70 : 88), height: 22 });
+    if (!P) gy += 54;
+  });
+  gy = P ? glanceTop + 56 : gy + 6;
+  if (P) doc.moveTo(invX - 18, glanceTop + 56).lineTo(invX - 18, glanceTop + glanceH - 24).lineWidth(0.5).strokeColor(LINE).stroke();
+  else doc.moveTo(gx + 22, gy).lineTo(gx + gw - 22, gy).lineWidth(0.5).strokeColor(LINE).stroke();
+  doc.font('Helvetica-Bold').fontSize(9.5).fillColor(INK).text(`Investment (${q.currency === 'INR' ? 'excluding GST' : 'excluding taxes & duties'})`, invX, gy + 12, { width: invW });
   const row = (l: string, v: string, yy: number, bold = false) => {
-    doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(bold ? INK : GREY).text(l, gx + 22, yy);
-    doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(v, gx + 22, yy, { width: gw - 44, align: 'right' });
+    doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(bold ? INK : GREY).text(l, invX, yy);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(v, invX, yy, { width: invW, align: 'right' });
   };
   row('Supply', fmt(supplyTotal), gy + 32); row('Installation', fmt(installTotal), gy + 48); row('Total', fmt(supplyTotal + installTotal), gy + 66, true);
 
@@ -247,20 +261,23 @@ export async function proposalPdf(id: string) {
     ['Design considerations', 'The thinking behind each system'], ['Commercial estimate', 'Value by system, supply and installation'],
     ['Bill of quantities', 'Every line with supply and installation rates'], ['Assumptions & exclusions', 'What the proposal is based on and what it leaves out'],
   ];
+  // landscape: contents down the left, summary on the right; portrait: contents in two columns, summary below
+  const cColW = P ? (W - 2 * M - 40) / 2 : 380;
   contents.forEach(([a, b], i) => {
-    const yy = y + i * 62;
-    doc.font('Helvetica-Bold').fontSize(20).fillColor(ORANGE).text(String(i + 1).padStart(2, '0'), M, yy);
-    doc.font('Helvetica-Bold').fontSize(11.5).fillColor(INK).text(a, M + 52, yy + 2);
-    doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(b, M + 52, yy + 19);
-    doc.moveTo(M + 52, yy + 40).lineTo(M + 380, yy + 40).lineWidth(0.5).strokeColor(LINE).stroke();
+    const cx = P ? M + Math.floor(i / 3) * (cColW + 40) : M, yy = y + (P ? i % 3 : i) * 62;
+    doc.font('Helvetica-Bold').fontSize(20).fillColor(ORANGE).text(String(i + 1).padStart(2, '0'), cx, yy);
+    doc.font('Helvetica-Bold').fontSize(11.5).fillColor(INK).text(a, cx + 52, yy + 2);
+    doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(b, cx + 52, yy + 19);
+    doc.moveTo(cx + 52, yy + 40).lineTo(cx + cColW, yy + 40).lineWidth(0.5).strokeColor(LINE).stroke();
   });
-  const tx = M + 440, tw = W - M - tx;
+  const tx = P ? M : M + 440, tw = W - M - tx;
+  if (P) y += 3 * 62 + 30;
   doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text('Device summary by floor', tx, y);
   doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(t ? `From the ${t.source.toLowerCase()} on takeoff ${t.number}` : 'From the bill of quantities', tx, doc.y + 2);
   const cols = picks.slice(0, 6);
   let ty = doc.y + 12;
   if (cols.length && floorNames.length) {
-    const firstW = 190, cw = (tw - firstW) / cols.length;
+    const firstW = P ? 150 : 190, cw = (tw - firstW) / cols.length;
     doc.rect(tx, ty, tw, 40).fill(INK);
     cols.forEach((c, i) => doc.font('Helvetica-Bold').fontSize(8).fillColor('#FFFFFF').text(c.label, tx + firstW + i * cw + 4, ty + 9, { width: cw - 8, align: 'center', height: 30 }));
     ty += 40;
@@ -276,21 +293,24 @@ export async function proposalPdf(id: string) {
     cols.forEach((c, i) => doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(String(c.qty), tx + firstW + i * cw, ty + 11, { width: cw, align: 'center' }));
     ty += 52;
   }
+  const firstColW = P ? 160 : 190;
   doc.font('Helvetica-Bold').fontSize(13).fillColor(INK).text('Also included in the offer', tx, ty);
   ty = doc.y + 10;
   for (const s of systems) {
     const others = comps.filter((c) => c.system === s.code && !cols.includes(c)).map((c) => `${c.qty} ${c.unit === 'Nos' ? '×' : c.unit} ${c.label}`);
     if (!others.length) continue;
     doc.circle(tx + 4, ty + 5, 2.5).fill(ORANGE);
-    doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(s.name, tx + 14, ty, { width: 170 });
-    doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(others.join(', '), tx + 190, ty, { width: tw - 190 });
+    doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text(s.name, tx + 14, ty, { width: firstColW - 20 });
+    const nameEnd = doc.y;
+    doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(others.join(', '), tx + firstColW, ty, { width: tw - firstColW });
+    doc.y = Math.max(doc.y, nameEnd);
     ty = Math.max(doc.y, ty + 12) + 8;
     if (ty > H - 80) break;
   }
 
   // ── 4. design considerations ──
   y = newPage('Design Considerations', 'The thinking behind each system');
-  const perRow = 3, cw2 = (W - 2 * M - (perRow - 1) * 22) / perRow;
+  const perRow = P ? 2 : 3, cw2 = (W - 2 * M - (perRow - 1) * 22) / perRow;
   let ch = 0;
   systems.filter((s) => SYSTEM_TEXT[s.code]).forEach((s, i) => {
     if (i && i % perRow === 0) { y += ch + 22; ch = 0; }
@@ -312,9 +332,12 @@ export async function proposalPdf(id: string) {
 
   // ── 5. commercial estimate ──
   y = newPage('Commercial Estimate', `Value by system  |  ${q.currency === 'INR' ? 'INR, GST extra as applicable' : `US$ at 1 US$ = INR ${Number(q.exchangeRate ?? 0).toLocaleString('en-IN')}  |  exclusive of taxes & duties`}`);
-  const per = 4, bw = (W - 2 * M - (per - 1) * 18) / per, bh = 190;
+  // grand-total cards: side by side in landscape, stacked in portrait
+  const gtW = P ? W - 2 * M : (W - 2 * M - 22) / 2, gtH = P ? 120 : 160;
+  const gtPos: [number, number][] = P ? [[M, H - 2 * gtH - 72], [M, H - gtH - 50]] : [[M, H - 210], [M + gtW + 22, H - 210]];
+  const per = P ? 3 : 4, bw = (W - 2 * M - (per - 1) * 18) / per, bh = 190;
   const boxRows = Math.ceil(systems.length / per);
-  const availH = H - y - 230;
+  const availH = gtPos[0][1] - y - 20;
   const bh2 = boxRows > 0 ? Math.min(bh, (availH - (boxRows - 1) * 18) / boxRows) : bh;
   systems.forEach((s, i) => {
     const x = M + (i % per) * (bw + 18), yy = y + Math.floor(i / per) * (bh2 + 18);
@@ -327,26 +350,27 @@ export async function proposalPdf(id: string) {
     doc.font('Helvetica').fontSize(8).fillColor(GREY).text(`Supply ${fmt(s.supply)}  ·  Installation ${fmt(s.install)}`, x + 18, yy + bh2 - 40, { width: bw - 36 });
     doc.font('Helvetica-Bold').fontSize(12).fillColor(INK).text(fmt(s.supply + s.install), x + 18, yy + bh2 - 24, { width: bw - 36 });
   });
-  const ty2 = H - 210, half = (W - 2 * M - 22) / 2;
-  card(M, ty2, half, 160, PEACH);
-  card(M + half + 22, ty2, half, 160, AMBER);
-  for (const [x, v, l] of [[M, supplyTotal, 'Grand Total (Hardware Supply)'], [M + half + 22, installTotal, 'Grand Total (Installation Services)']] as const) {
-    doc.font('Helvetica-Bold').fontSize(30).fillColor(INK).text(fmt(v), x + 26, ty2 + 24, { width: half - 200 });
-    doc.font('Helvetica').fontSize(9).fillColor(INK).text(q.currency === 'INR' ? 'GST extra as applicable' : 'Exclusive of taxes & duties', x + half - 210, ty2 + 30, { width: 184, align: 'right' });
-    doc.font('Helvetica').fontSize(12).fillColor(INK).text(l, x + 26, ty2 + 124);
+  for (const [[x, ty2], v, l, fill] of [[gtPos[0], supplyTotal, 'Grand Total (Hardware Supply)', PEACH], [gtPos[1], installTotal, 'Grand Total (Installation Services)', AMBER]] as const) {
+    card(x, ty2, gtW, gtH, fill);
+    doc.font('Helvetica-Bold').fontSize(30).fillColor(INK).text(fmt(v), x + 26, ty2 + 24, { width: gtW - 240 });
+    doc.font('Helvetica').fontSize(9).fillColor(INK).text(q.currency === 'INR' ? 'GST extra as applicable' : 'Exclusive of taxes & duties', x + gtW - 210, ty2 + 30, { width: 184, align: 'right' });
+    doc.font('Helvetica').fontSize(12).fillColor(INK).text(l, x + 26, ty2 + gtH - 36);
   }
 
   // ── 6. bill of quantities ──
-  const bcols = [
-    { k: 'sr', l: 'Sr.', w: 40, a: 'center' }, { k: 'd', l: 'Description', w: 470, a: 'left' }, { k: 'u', l: 'Unit', w: 50, a: 'center' }, { k: 'q', l: 'Qty', w: 60, a: 'right' },
-    { k: 'sRate', l: `Supply rate (${cur})`, w: 100, a: 'right' }, { k: 'iRate', l: `Install rate (${cur})`, w: 100, a: 'right' },
-    { k: 'sAmt', l: `Supply amount (${cur})`, w: 137, a: 'right' }, { k: 'iAmt', l: `Install amount (${cur})`, w: 137.5, a: 'right' },
-  ] as const;
+  // column widths fill the printable width: 1094.55 pt landscape, 745.89 pt portrait
+  const bw8 = P ? [30, 266, 40, 44, 80, 80, 103, 102.89] : [40, 470, 50, 60, 100, 100, 137, 137.55];
+  const bcols = ([
+    { k: 'sr', l: 'Sr.', a: 'center' }, { k: 'd', l: 'Description', a: 'left' }, { k: 'u', l: 'Unit', a: 'center' }, { k: 'q', l: 'Qty', a: 'right' },
+    { k: 'sRate', l: `Supply rate (${cur})`, a: 'right' }, { k: 'iRate', l: `Install rate (${cur})`, a: 'right' },
+    { k: 'sAmt', l: `Supply amount (${cur})`, a: 'right' }, { k: 'iAmt', l: `Install amount (${cur})`, a: 'right' },
+  ] as const).map((c, i) => ({ ...c, w: bw8[i] }));
   const bHead = (yy: number) => {
-    doc.rect(M, yy, W - 2 * M, 30).fill(INK);
+    const hh = P ? 36 : 30, pad = P ? 4 : 6;
+    doc.rect(M, yy, W - 2 * M, hh).fill(INK);
     let x = M;
-    for (const c of bcols) { doc.font('Helvetica-Bold').fontSize(8).fillColor('#FFFFFF').text(c.l, x + 6, yy + 10, { width: c.w - 12, align: c.a }); x += c.w; }
-    return yy + 30;
+    for (const c of bcols) { doc.font('Helvetica-Bold').fontSize(P ? 7.5 : 8).fillColor('#FFFFFF').text(c.l, x + pad, yy + (P ? 6 : 10), { width: c.w - 2 * pad, align: c.a }); x += c.w; }
+    return yy + hh;
   };
   y = bHead(newPage('Bill of Quantities', `Supply and installation rates per unit  |  ${q.currency === 'INR' ? 'INR, GST extra' : 'US$, exclusive of taxes & duties'}`));
   let sr = 0;
@@ -360,11 +384,11 @@ export async function proposalPdf(id: string) {
         sr: String(++sr), d: l.description, u: l.unit, q: String(Number(l.qty)), sRate: num(Number(l.supplyRate ?? l.rate)), iRate: num(Number(l.installRate ?? 0)),
         sAmt: num(Number(l.qty) * Number(l.supplyRate ?? l.rate)), iAmt: num(Number(l.qty) * Number(l.installRate ?? 0)),
       };
-      doc.font('Helvetica').fontSize(8.5);
+      doc.font('Helvetica').fontSize(P ? 8 : 8.5);
       const rh = Math.max(20, doc.heightOfString(vals.d, { width: bcols[1].w - 12 }) + 10);
       if (y + rh > H - 70) { y = bHead(newPage('Bill of Quantities (continued)', 'Supply and installation rates per unit')); }
       let x = M;
-      for (const c of bcols) { doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(vals[c.k], x + 6, y + 6, { width: c.w - 12, align: c.a }); x += c.w; }
+      for (const c of bcols) { doc.font('Helvetica').fontSize(P ? 8 : 8.5).fillColor(INK).text(vals[c.k], x + 6, y + 6, { width: c.w - 12, align: c.a }); x += c.w; }
       y += rh;
       doc.moveTo(M, y).lineTo(W - M, y).lineWidth(0.4).strokeColor(LINE).stroke();
     }
@@ -401,20 +425,28 @@ export async function proposalPdf(id: string) {
     'Scaffolding and access equipment for work above 4 m.', 'Statutory approvals and authority fees.', 'Internet connectivity and service provider charges.',
     'Anything not listed in the bill of quantities.',
   ];
-  const hw = (W - 2 * M - 22) / 2;
-  for (const [i, [ttl, list]] of ([['What this proposal assumes', assumptions], ['Not covered in this proposal', exclusions]] as const).entries()) {
-    const x = M + i * (hw + 22);
-    card(x, y, hw, 360);
-    doc.font('Helvetica-Bold').fontSize(14).fillColor(INK).text(ttl, x + 24, y + 22);
-    let py = y + 58;
+  // side by side in landscape, stacked in portrait; each card is as tall as its list
+  const hw = P ? W - 2 * M : (W - 2 * M - 22) / 2;
+  const lists = [['What this proposal assumes', assumptions], ['Not covered in this proposal', exclusions]] as const;
+  doc.font('Helvetica').fontSize(10);
+  const cardH = (list: readonly string[]) => 72 + list.reduce((a, p) => a + doc.heightOfString(p, { width: hw - 66, lineGap: 2 }) + 9, 0);
+  const sameH = Math.max(360, ...lists.map(([, l]) => cardH(l)));
+  let ay = y;
+  for (const [i, [ttl, list]] of lists.entries()) {
+    const x = P ? M : M + i * (hw + 22), h = P ? cardH(list) : sameH;
+    card(x, ay, hw, h);
+    doc.font('Helvetica-Bold').fontSize(14).fillColor(INK).text(ttl, x + 24, ay + 22);
+    let py = ay + 58;
     for (const p of list) {
       doc.circle(x + 30, py + 5, 2.5).fill(ORANGE);
       doc.font('Helvetica').fontSize(10).fillColor(INK).text(p, x + 42, py, { width: hw - 66, lineGap: 2 });
       py = doc.y + 9;
     }
+    if (P) ay += h + 22;
   }
+  const termsY = P ? ay : y + sameH + 22;
   if (q.terms) {
-    doc.font('Helvetica-Bold').fontSize(11).fillColor(INK).text('Terms', M, y + 382);
+    doc.font('Helvetica-Bold').fontSize(11).fillColor(INK).text('Terms', M, termsY);
     doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(q.terms, M, doc.y + 6, { width: W - 2 * M, lineGap: 2, height: H - doc.y - 70 });
   }
 

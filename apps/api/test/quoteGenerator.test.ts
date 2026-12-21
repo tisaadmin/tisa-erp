@@ -196,6 +196,12 @@ test('proposal PDF: A3 proposal in the standard format', async () => {
     assert.equal(head, '%PDF-');
     assert.ok(r.data.byteLength > 20_000);
   }
+  // portrait option: same proposal on A3 portrait pages (A3 is 841.89 × 1190.55 pt)
+  const p = await call('sales', 'GET', `/quotations/${ctx.quote.id}/proposal?layout=portrait`);
+  assert.equal(p.status, 200);
+  assert.match(Buffer.from(p.data).toString('latin1'), /MediaBox \[0 0 841\.89 1190\.55\]/);
+  const l = await call('sales', 'GET', `/quotations/${ctx.quote.id}/proposal`);
+  assert.match(Buffer.from(l.data).toString('latin1'), /MediaBox \[0 0 1190\.55 841\.89\]/);
 });
 
 test('takeoff list, and a quoted takeoff cannot be deleted', async () => {

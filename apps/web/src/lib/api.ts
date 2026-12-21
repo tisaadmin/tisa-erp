@@ -68,7 +68,7 @@ export async function downloadFile(path: string, query: Record<string, unknown> 
 export async function openPdf(path: string, download = false) {
   await api('/auth/me'); // make sure token is fresh
   const s = session.get();
-  window.open(`${BASE}/api${path}?token=${encodeURIComponent(s?.accessToken ?? '')}${download ? '&download=1' : ''}`, '_blank');
+  window.open(`${BASE}/api${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(s?.accessToken ?? '')}${download ? '&download=1' : ''}`, '_blank');
 }
 
 export const fileUrl = (attachmentId: string) => `${BASE}/api/files/${attachmentId}?token=${encodeURIComponent(session.get()?.accessToken ?? '')}`;

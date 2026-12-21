@@ -4,6 +4,7 @@ import { Calculator, FileDown, Pencil, Plus, Receipt, Truck, Upload } from 'luci
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
+import { ProposalButton } from '../components/ProposalButton';
 import { Combo } from '../components/Combo';
 import { emptyLine, LineItemsEditor, PaymentTermsEditor, Totals, type Line, type Term } from '../components/LineItems';
 import { RequisitionBanner, useRequisition } from '../components/FromRequisition';
@@ -183,7 +184,7 @@ export function QuotationDetail() {
       <PageHeader log={<RecordLog entity="quotations" id={q.id} createdById={q.createdById} createdAt={q.createdAt} />} back="/quotations" title={<>{q.number} <Status s={q.status} /></>} subtitle={q.subject}
         actions={<>
           <Button icon={<FileDown className="size-4" />} onClick={() => openPdf(`/quotations/${q.id}/pdf`)}>PDF</Button>
-          {(q.takeoffId || q.systems?.length > 0) && <Button icon={<FileDown className="size-4" />} onClick={() => openPdf(`/quotations/${q.id}/proposal`)}>Proposal (A3)</Button>}
+          {(q.takeoffId || q.systems?.length > 0) && <ProposalButton quotationId={q.id} />}
           {q.takeoffId && <Link to={`/takeoffs/${q.takeoffId}`}><Button>Open takeoff</Button></Link>}
           {editable && can('quotations:edit') && <Link to={`/quotations/${q.id}/edit`}><Button>Edit</Button></Link>}
           {!['CONVERTED', 'REVISED'].includes(q.status) && can('quotations:edit') && <AdjustPricesButton q={q} />}

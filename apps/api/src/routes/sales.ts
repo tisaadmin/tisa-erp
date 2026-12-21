@@ -412,9 +412,9 @@ function splitTerms(l: { supplyRate: number | null; installRate: number | null }
   return [{ stage: 'DELIVERY' as const, percent: p }, { stage: 'INSTALLATION' as const, percent: 100 - p }];
 }
 
-/** The A3 proposal (quote generator format, Tisa branding) for a quotation. */
+/** The A3 proposal (quote generator format, Tisa branding) for a quotation; ?layout=portrait for A3 portrait, landscape by default. */
 r.get('/quotations/:id/proposal', requirePerm('quotations:view'), async (req, res) => {
-  const { doc, filename } = await proposalPdf(req.params.id);
+  const { doc, filename } = await proposalPdf(req.params.id, req.query.layout === 'portrait' ? 'portrait' : 'landscape');
   await sendPdf(res, doc, filename, req.query.download === '1');
 });
 

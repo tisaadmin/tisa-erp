@@ -3,13 +3,14 @@
  * floors and rooms from the survey, and the priced lines the quantity rules make from them → a project quotation and an
  * A3 proposal. Settings → Quantity rules holds the norms the counts come from.
  */
-import { AlertTriangle, Calculator, FileDown, FileSignature, Plus, Save, Trash2, Wand2 } from 'lucide-react';
+import { AlertTriangle, Calculator, FileSignature, Plus, Save, Trash2, Wand2 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Combo } from '../components/Combo';
+import { ProposalButton } from '../components/ProposalButton';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, SearchBox, Select, Spinner, Status, Table, Textarea, cx } from '../components/ui';
-import { api, openPdf } from '../lib/api';
+import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { fmtDate, money, qty as fmtQty } from '../lib/format';
 import { useAction, useGet, useItems, useListQuery, type Page } from '../lib/hooks';
@@ -162,7 +163,7 @@ export function TakeoffEditor() {
           <Button icon={<Save className="size-4" />} loading={busy === 'save'} onClick={() => save(false)}>Save</Button>
           <Button icon={<Wand2 className="size-4" />} loading={busy === 'calc'} onClick={() => save(true)}>Calculate quantities</Button>
           {can('quotations:create') && <Button variant="primary" icon={<FileSignature className="size-4" />} loading={makeQuote.isPending} disabled={!f.lines.length} onClick={() => makeQuote.mutate(undefined)}>{t?.quotationId ? 'Update quotation' : 'Create quotation'}</Button>}
-          {t?.quotation && <Button icon={<FileDown className="size-4" />} onClick={() => openPdf(`/quotations/${t.quotation.id}/proposal`)}>Proposal PDF</Button>}
+          {t?.quotation && <ProposalButton quotationId={t.quotation.id} label="Proposal PDF" />}
         </>} />
 
       <Card title="1. Project setup">
