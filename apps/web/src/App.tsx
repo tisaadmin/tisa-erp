@@ -13,6 +13,7 @@ import { AmcPage, ClientDetail, ClientsPage, DepartmentsPage, InventoryPage, Lea
 import { ChallanDetail, ChallansPage, NewChallan, OrderDetail, OrderEditor, OrdersPage, QuotationDetail, QuotationEditor, QuotationsPage } from './pages/Sales';
 import { OrderImportPage } from './pages/OrderImport';
 import { BoqImportPage } from './pages/BoqImport';
+import { QuantityRulesPage, TakeoffEditor, TakeoffsPage } from './pages/QuoteGenerator';
 import { OrderBulkImportPage } from './pages/OrderBulkImport';
 import { CleanupPage } from './pages/Cleanup';
 import { TestDataPage } from './pages/TestData';
@@ -51,6 +52,10 @@ export default function App() {
         <Route path="orders/import" element={<OrderImportPage />} />
         <Route path="quotations/import" element={<OrderImportPage mode="quote" />} />
         <Route path="quotations/boq" element={<BoqImportPage />} />
+        <Route path="takeoffs" element={<TakeoffsPage />} />
+        <Route path="takeoffs/new" element={<TakeoffEditor />} />
+        <Route path="takeoffs/:id" element={<TakeoffEditor />} />
+        <Route path="settings/quantity-rules" element={<QuantityRulesPage />} />
         <Route path="orders/import-bulk" element={<OrderBulkImportPage />} />
         <Route path="orders/:id" element={<OrderDetail />} />
         <Route path="challans" element={<ChallansPage />} />

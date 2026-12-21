@@ -1,0 +1,387 @@
+/**
+ * Quote generator. A takeoff: project setup (client or lead, project type, India / global, design standard, systems and brands),
+ * floors and rooms from the survey, and the priced lines the quantity rules make from them → a project quotation and an
+ * A3 proposal. Settings → Quantity rules holds the norms the counts come from.
+ */
+import { AlertTriangle, Calculator, FileDown, FileSignature, Plus, Save, Trash2, Wand2 } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { toast } from 'sonner';
+import { Combo } from '../components/Combo';
+import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, SearchBox, Select, Spinner, Status, Table, Textarea, cx } from '../components/ui';
+import { api, openPdf } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { fmtDate, money, qty as fmtQty } from '../lib/format';
+import { useAction, useGet, useItems, useListQuery, type Page } from '../lib/hooks';
+import { PartyPicker } from './Sales';
+
+type Opt = { value: string; label: string };
+type SystemMeta = { code: string; name: string; categoryId: string | null; brands: { brand: string; items: number; orders: number }[] };
+type Meta = { projectTypes: Opt[]; regions: (Opt & { currency: string })[]; standards: Opt[]; roomTypes: (Opt & { area: number })[]; systems: SystemMeta[] };
+type Room = { type: string; count: number; areaSqm: number | null; label?: string | null };
+type Floor = { name: string; entries: number; rooms: Room[] };
+type Line = {
+  key: string; system: string; component: string; description: string; unit: string; itemId: string | null; brand?: string | null; qty: number;
+  breakup: Record<string, number> | null; supplyRate: number; installRate: number; costRate: number | null; ruleIds: string[]; manual?: boolean; edited?: boolean; flags?: string[];
+};
+type Form = {
+  source: 'SURVEY' | 'LAYOUT' | 'BOQ'; clientId: string | null; siteId: string | null; leadId: string | null; subject: string; notes: string;
+  projectType: string; region: 'INDIA' | 'GLOBAL'; designStandard: string; exchangeRate: number | null; systems: string[]; brands: Record<string, string>;
+  floors: Floor[]; lines: Line[];
+};
+
+const FLAG_TEXT: Record<string, string> = { NO_ITEM: 'No inventory item matched', CLOSEST_MATCH: 'Closest match — check the item', NO_RATE: 'No rate', OTHER_BRAND: 'Not the chosen brand', NO_EXCHANGE_RATE: 'Enter the exchange rate' };
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const useMeta = () => useGet<Meta>('/estimation/meta');
+const blankFloor = (n: number): Floor => ({ name: n === 0 ? 'Ground Floor' : `Floor ${n}`, entries: n === 0 ? 1 : 0, rooms: [] });
+
+// ═══════════════════════ list ═══════════════════════
+
+export function TakeoffsPage() {
+  const [q, setQ] = useListQuery({ page: 1, pageSize: 50, search: '' });
+  const { can } = useAuth();
+  const list = useGet<Page<any>>('/takeoffs', q);
+  const meta = useMeta();
+  const typeLabel = (v: string) => meta.data?.projectTypes.find((p) => p.value === v)?.label ?? v;
+  return (
+    <div>
+      <PageHeader title="Quote Generator" subtitle="Survey, layout or BOQ → takeoff → quotation and proposal" actions={<>
+        {can('settings:view') && <Link to="/settings/quantity-rules"><Button icon={<Calculator className="size-4" />}>Quantity rules</Button></Link>}
+        {can('quotations:create') && <Link to="/takeoffs/new"><Button variant="primary" icon={<Plus className="size-4" />}>New takeoff</Button></Link>}
+      </>} />
+      <Card pad={false}>
+        <div className="border-b border-slate-100 p-3"><SearchBox value={q.search} onChange={(v) => setQ({ ...q, search: v, page: 1 })} placeholder="Search number, project, client or lead…" /></div>
+        <Table rows={list.data?.data} to={(r) => `/takeoffs/${r.id}`} empty="No takeoffs yet" cols={[
+          { key: 'number', label: 'Takeoff', render: (r) => <span className="font-medium">{r.number}</span> },
+          { key: 'party', label: 'Client / lead', render: (r) => r.client?.name ?? r.lead?.companyName ?? '—' },
+          { key: 'subject', label: 'Project', render: (r) => r.subject ?? '—' },
+          { key: 'type', label: 'Type', render: (r) => `${typeLabel(r.projectType)} · ${r.region === 'GLOBAL' ? 'Global (US$)' : 'India'}` },
+          { key: 'systems', label: 'Systems', render: (r) => r.systems.length },
+          { key: 'floors', label: 'Floors', render: (r) => r.floorCount },
+          { key: 'quote', label: 'Quotation', render: (r) => (r.quotation ? <span>{r.quotation.number} <Status s={r.quotation.status} /></span> : <Status s={r.status} />) },
+          { key: 'date', label: 'Created', render: (r) => fmtDate(r.createdAt) },
+        ]} />
+      </Card>
+    </div>
+  );
+}
+
+// ═══════════════════════ editor ═══════════════════════
+
+export function TakeoffEditor() {
+  const { id } = useParams();
+  const nav = useNavigate();
+  const { can } = useAuth();
+  const meta = useMeta();
+  const existing = useGet<any>(id ? `/takeoffs/${id}` : null);
+  const items = useItems();
+  const leads = useGet<Page<any>>('/leads', { pageSize: 500 });
+  const [f, setF] = useState<Form>({
+    source: 'SURVEY', clientId: null, siteId: null, leadId: null, subject: '', notes: '', projectType: 'VILLA', region: 'INDIA', designStandard: 'EN54',
+    exchangeRate: null, systems: [], brands: {}, floors: [blankFloor(0)], lines: [],
+  });
+  const [partyKind, setPartyKind] = useState<'client' | 'lead'>('client');
+  const [busy, setBusy] = useState<string | null>(null);
+  useEffect(() => {
+    const t = existing.data;
+    if (!t) return;
+    setF({
+      source: t.source, clientId: t.clientId, siteId: t.siteId, leadId: t.leadId, subject: t.subject ?? '', notes: t.notes ?? '', projectType: t.projectType,
+      region: t.region, designStandard: t.designStandard, exchangeRate: t.exchangeRate, systems: t.systems, brands: t.brands ?? {}, floors: t.floors.length ? t.floors : [blankFloor(0)], lines: t.lines,
+    });
+    setPartyKind(t.clientId ? 'client' : 'lead');
+  }, [existing.data]);
+
+  const set = (p: Partial<Form>) => setF((x) => ({ ...x, ...p }));
+  const currency = f.region === 'GLOBAL' ? 'USD' : 'INR';
+  const fx = currency === 'INR' ? 1 : Number(f.exchangeRate) || 0;
+  const sysMeta = (code: string) => meta.data?.systems.find((s) => s.code === code);
+  const roomTypes = meta.data?.roomTypes ?? [];
+
+  const body = (calculate: boolean) => ({
+    ...f, clientId: partyKind === 'client' ? f.clientId : null, siteId: partyKind === 'client' ? f.siteId : null, leadId: partyKind === 'lead' ? f.leadId : null,
+    subject: f.subject || null, notes: f.notes || null, exchangeRate: currency === 'INR' ? null : f.exchangeRate, calculate,
+    floors: f.floors.map((fl) => ({ ...fl, rooms: fl.rooms.filter((r) => r.count > 0) })),
+  });
+  const save = async (calculate: boolean) => {
+    setBusy(calculate ? 'calc' : 'save');
+    try {
+      const r = id ? await api<any>(`/takeoffs/${id}`, { method: 'PUT', body: body(calculate) }) : await api<any>('/takeoffs', { body: body(calculate) });
+      setF((x) => ({ ...x, lines: r.lines }));
+      toast.success(calculate ? `Calculated ${r.lines.length} lines` : 'Saved');
+      if (!id) nav(`/takeoffs/${r.id}`, { replace: true });
+      else existing.refetch();
+      return r;
+    } catch (e) { toast.error((e as Error).message); return null; } finally { setBusy(null); }
+  };
+  const makeQuote = useAction(async () => {
+    const saved = await save(false);
+    if (!saved) throw new Error('Save the takeoff first');
+    return api<any>(`/takeoffs/${saved.id}/quotation`, { method: 'POST' });
+  }, {
+    invalidate: [['/takeoffs'], ['/quotations']],
+    onSuccess: (r) => { toast.success(r.mode === 'NEW' ? `Quotation ${r.number} created` : r.mode === 'REVISED' ? `Revision ${r.number} created` : `${r.number} updated`); existing.refetch(); },
+  });
+  const del = useAction(() => api(`/takeoffs/${id}`, { method: 'DELETE' }), { success: 'Takeoff deleted', invalidate: [['/takeoffs']], onSuccess: () => nav('/takeoffs') });
+
+  // floors
+  const setFloor = (i: number, p: Partial<Floor>) => set({ floors: f.floors.map((x, j) => (j === i ? { ...x, ...p } : x)) });
+  const setRoom = (i: number, k: number, p: Partial<Room>) => setFloor(i, { rooms: f.floors[i].rooms.map((r, j) => (j === k ? { ...r, ...p } : r)) });
+  const copyFloor = (i: number) => set({ floors: [...f.floors, { ...f.floors[i], name: `${f.floors[i].name} (copy)`, rooms: f.floors[i].rooms.map((r) => ({ ...r })) }] });
+
+  // lines
+  const setLine = (key: string, p: Partial<Line>) => set({ lines: f.lines.map((l) => (l.key === key ? { ...l, ...p, edited: true } : l)) });
+  const pickItem = (key: string, itemId: string | null) => {
+    const it: any = items.data?.data.find((x) => x.id === itemId);
+    if (!it) return setLine(key, { itemId: null });
+    const conv = (n: number) => (currency === 'INR' ? Number(n) : fx ? r2(Number(n) / fx) : 0);
+    setLine(key, {
+      itemId: it.id, brand: it.brand ?? null, unit: it.unit, description: `${it.name}${it.brand ? ` — ${it.brand}` : ''}${it.model ? ` ${it.model}` : ''}`,
+      supplyRate: conv(it.salePrice), installRate: conv(it.installPrice ?? 0), costRate: Number(it.purchasePrice) || null, flags: [],
+    });
+  };
+  const addManual = (system: string) => set({ lines: [...f.lines, { key: `manual-${Date.now()}`, system, component: 'Other item', description: '', unit: 'Nos', itemId: null, qty: 1, breakup: null, supplyRate: 0, installRate: 0, costRate: null, ruleIds: [], manual: true }] });
+  const totals = useMemo(() => {
+    const s = f.lines.reduce((a, l) => a + l.qty * l.supplyRate, 0), i = f.lines.reduce((a, l) => a + l.qty * l.installRate, 0);
+    return { supply: r2(s), install: r2(i), total: r2(s + i) };
+  }, [f.lines]);
+  const flagged = f.lines.filter((l) => l.flags?.some((x) => x !== 'CLOSEST_MATCH' && x !== 'OTHER_BRAND')).length;
+  /** a line's floor quantities in the order of the floors, the project-level part last */
+  const floorOrder = (b: Record<string, number>) => Object.entries(b).sort(([a], [c]) => {
+    const ix = (k: string) => { const i = f.floors.findIndex((x) => x.name === k); return i < 0 ? 999 : i; };
+    return ix(a) - ix(c);
+  });
+
+  if (!meta.data || (id && !existing.data)) return <Spinner />;
+  const t = existing.data;
+  return (
+    <div className="space-y-4 pb-16">
+      <PageHeader back="/takeoffs" title={t ? `Takeoff ${t.number}` : 'New takeoff'} subtitle={t?.quotation ? <>Quotation <Link className="text-brand-700 underline" to={`/quotations/${t.quotation.id}`}>{t.quotation.number}</Link> <Status s={t.quotation.status} /></> : 'Survey → quantities → quotation'}
+        actions={<>
+          {t && !t.quotationId && can('quotations:delete') && <Button variant="ghost" icon={<Trash2 className="size-4" />} onClick={() => confirm('Delete this takeoff?') && del.mutate(undefined)}>Delete</Button>}
+          <Button icon={<Save className="size-4" />} loading={busy === 'save'} onClick={() => save(false)}>Save</Button>
+          <Button icon={<Wand2 className="size-4" />} loading={busy === 'calc'} onClick={() => save(true)}>Calculate quantities</Button>
+          {can('quotations:create') && <Button variant="primary" icon={<FileSignature className="size-4" />} loading={makeQuote.isPending} disabled={!f.lines.length} onClick={() => makeQuote.mutate(undefined)}>{t?.quotationId ? 'Update quotation' : 'Create quotation'}</Button>}
+          {t?.quotation && <Button icon={<FileDown className="size-4" />} onClick={() => openPdf(`/quotations/${t.quotation.id}/proposal`)}>Proposal PDF</Button>}
+        </>} />
+
+      <Card title="1. Project setup">
+        <div className="grid gap-3 md:grid-cols-4">
+          <Field label="Quote for"><Select value={partyKind} onChange={(e) => setPartyKind(e.target.value as 'client' | 'lead')} options={[{ value: 'client', label: 'A client' }, { value: 'lead', label: 'A lead' }]} /></Field>
+          {partyKind === 'client'
+            ? <PartyPicker clientId={f.clientId} siteId={f.siteId} onChange={(v) => set({ clientId: v.clientId, siteId: v.siteId })} />
+            : <Field label="Lead" required className="md:col-span-2"><Combo options={(leads.data?.data ?? []).map((l: any) => ({ value: l.id, label: l.companyName, sub: l.code }))} value={f.leadId} onChange={(v) => set({ leadId: v })} /></Field>}
+          <Field label="Project name"><Input value={f.subject} onChange={(e) => set({ subject: e.target.value })} placeholder="e.g. Villa ELV systems, Lonavala" /></Field>
+          <Field label="Project type" required><Select value={f.projectType} onChange={(e) => set({ projectType: e.target.value })} options={meta.data.projectTypes} /></Field>
+          <Field label="Region" required hint={f.region === 'GLOBAL' ? 'Quoted in US$, no GST' : 'Quoted in ₹ with GST'}><Select value={f.region} onChange={(e) => set({ region: e.target.value as Form['region'] })} options={meta.data.regions.map((r) => ({ value: r.value, label: `${r.label} (${r.currency === 'USD' ? 'US$' : '₹'})` }))} /></Field>
+          {f.region === 'GLOBAL' && <Field label="Exchange rate (₹ per US$)" required><Input type="number" step="0.01" value={f.exchangeRate ?? ''} onChange={(e) => set({ exchangeRate: e.target.value ? Number(e.target.value) : null })} /></Field>}
+          <Field label="Design standard" required hint="Fire alarm and sprinkler spacing follow it"><Select value={f.designStandard} onChange={(e) => set({ designStandard: e.target.value })} options={meta.data.standards} /></Field>
+        </div>
+        <div className="mt-4">
+          <span className="label">Systems and brands</span>
+          <div className="grid gap-2 md:grid-cols-3">
+            {meta.data.systems.map((s) => {
+              const on = f.systems.includes(s.code);
+              return (
+                <div key={s.code} className={cx('rounded-md border p-2', on ? 'border-brand-300 bg-brand-50/40' : 'border-slate-200')}>
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input type="checkbox" checked={on} onChange={() => set({ systems: on ? f.systems.filter((x) => x !== s.code) : [...f.systems, s.code] })} /> {s.name}
+                  </label>
+                  {on && (
+                    <Select className="mt-1.5 text-xs" value={f.brands[s.code] ?? ''} placeholder="Any brand (best match)" onChange={(e) => set({ brands: { ...f.brands, [s.code]: e.target.value } })}
+                      options={s.brands.map((b) => ({ value: b.brand, label: `${b.brand}${b.orders ? ` — used on ${b.orders} order${b.orders > 1 ? 's' : ''}` : ''} (${b.items} item${b.items === 1 ? '' : 's'})` }))} />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </Card>
+
+      <Card title="2. Floors and rooms (survey)" actions={<Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => set({ floors: [...f.floors, blankFloor(f.floors.length)] })}>Add floor</Button>}>
+        <p className="mb-3 text-xs text-slate-500">Count each type of room on every floor. Leave the area blank to use a typical size; enter it for large halls, offices and outdoor areas. Entries are the doors in and out of the floor (exits, main doors).</p>
+        <div className="space-y-4">
+          {f.floors.map((fl, i) => (
+            <div key={i} className="rounded-md border border-slate-200 p-3">
+              <div className="mb-2 flex flex-wrap items-end gap-2">
+                <Field label="Floor" className="w-56"><Input value={fl.name} onChange={(e) => setFloor(i, { name: e.target.value })} /></Field>
+                <Field label="Entries / exits" className="w-32"><Input type="number" min={0} value={fl.entries} onChange={(e) => setFloor(i, { entries: Number(e.target.value) || 0 })} /></Field>
+                <div className="ml-auto flex gap-1">
+                  <Button size="sm" variant="ghost" onClick={() => copyFloor(i)}>Copy floor</Button>
+                  {f.floors.length > 1 && <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => set({ floors: f.floors.filter((_, j) => j !== i) })}>Remove</Button>}
+                </div>
+              </div>
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Room type</th><th className="w-24">Count</th><th className="w-36">Area each (m²)</th><th>Note</th><th className="w-8" /></tr></thead>
+                <tbody>
+                  {fl.rooms.map((r, k) => (
+                    <tr key={k}>
+                      <td className="py-1 pr-2"><Select value={r.type} onChange={(e) => setRoom(i, k, { type: e.target.value })} options={roomTypes} /></td>
+                      <td className="pr-2"><Input type="number" min={0} value={r.count} onChange={(e) => setRoom(i, k, { count: Number(e.target.value) || 0 })} /></td>
+                      <td className="pr-2"><Input type="number" min={0} value={r.areaSqm ?? ''} placeholder={`~${roomTypes.find((x) => x.value === r.type)?.area ?? ''}`} onChange={(e) => setRoom(i, k, { areaSqm: e.target.value ? Number(e.target.value) : null })} /></td>
+                      <td className="pr-2"><Input value={r.label ?? ''} onChange={(e) => setRoom(i, k, { label: e.target.value })} placeholder="optional" /></td>
+                      <td><button className="text-slate-400 hover:text-red-600" onClick={() => setFloor(i, { rooms: fl.rooms.filter((_, j) => j !== k) })}><Trash2 className="size-4" /></button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <Button size="sm" className="mt-2" icon={<Plus className="size-3.5" />} onClick={() => setFloor(i, { rooms: [...fl.rooms, { type: 'BEDROOM', count: 1, areaSqm: null }] })}>Add room</Button>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      <Card title="3. Takeoff" actions={<span className="text-sm text-slate-600">Supply {money(totals.supply, currency)} · Installation {money(totals.install, currency)} · <b>Total {money(totals.total, currency)}</b> {currency === 'INR' ? '+ GST' : ''}</span>}>
+        {!f.lines.length ? <Empty>Pick the systems, add floors and rooms, then press “Calculate quantities”.</Empty> : (
+          <>
+            {flagged > 0 && <p className="mb-2 flex items-center gap-1.5 text-sm text-amber-700"><AlertTriangle className="size-4" />{flagged} line{flagged > 1 ? 's need' : ' needs'} an item or a rate — pick an inventory item or type the rates.</p>}
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead><tr className="border-b text-left text-xs text-slate-500">
+                  <th className="py-1.5">Component / item</th><th className="w-20 text-right">Qty</th><th className="w-14 pl-2">Unit</th><th>By floor</th>
+                  <th className="w-28 text-right">Supply rate</th><th className="w-28 text-right">Install rate</th><th className="w-32 text-right">Amount</th><th className="w-8" />
+                </tr></thead>
+                <tbody>
+                  {f.systems.map((code) => {
+                    const ls = f.lines.filter((l) => l.system === code);
+                    const cat = sysMeta(code)?.categoryId;
+                    const opts = (items.data?.data ?? []).filter((it) => it.categoryId === cat).map((it) => ({ value: it.id, label: `${it.name}${it.brand ? ` — ${it.brand}` : ''}`, sub: money(it.salePrice, 'INR') }));
+                    return (
+                      <Fragment key={code}>
+                        <tr className="bg-slate-50"><td colSpan={8} className="px-2 py-1.5 font-semibold">{sysMeta(code)?.name} <span className="font-normal text-slate-500">· {money(ls.reduce((a, l) => a + l.qty * (l.supplyRate + l.installRate), 0), currency)}</span>
+                          <Button size="sm" variant="ghost" className="ml-2" icon={<Plus className="size-3.5" />} onClick={() => addManual(code)}>Add line</Button></td></tr>
+                        {ls.map((l) => (
+                          <tr key={l.key} className="border-b border-slate-100 align-top">
+                            <td className="py-1.5 pr-2">
+                              <div className="text-xs font-medium text-slate-500">{l.manual ? <Input className="h-7 text-xs" value={l.component} onChange={(e) => setLine(l.key, { component: e.target.value })} /> : l.component}{l.edited && !l.manual && <Badge t="violet">edited</Badge>}</div>
+                              <Combo className="mt-1" options={opts} value={l.itemId} placeholder="Pick an inventory item…" onChange={(v) => pickItem(l.key, v)} />
+                              {!l.itemId && <Input className="mt-1" value={l.description} placeholder="Description on the quotation" onChange={(e) => setLine(l.key, { description: e.target.value })} />}
+                              {l.flags?.map((fl) => <Badge key={fl} t={fl === 'CLOSEST_MATCH' || fl === 'OTHER_BRAND' ? 'blue' : 'amber'}>{FLAG_TEXT[fl] ?? fl}</Badge>)}
+                            </td>
+                            <td className="pr-2"><Input type="number" min={0} className="text-right" value={l.qty} onChange={(e) => setLine(l.key, { qty: Number(e.target.value) || 0 })} /></td>
+                            <td className="pl-2 pr-2 pt-2 text-xs">{l.unit}</td>
+                            <td className="pr-2 pt-2 text-xs text-slate-500">{l.breakup ? floorOrder(l.breakup).map(([k, v]) => `${k}: ${fmtQty(v)}`).join(' · ') : '—'}</td>
+                            <td className="pr-2"><Input type="number" min={0} step="0.01" className="text-right" value={l.supplyRate} onChange={(e) => setLine(l.key, { supplyRate: Number(e.target.value) || 0, flags: [] })} /></td>
+                            <td className="pr-2"><Input type="number" min={0} step="0.01" className="text-right" value={l.installRate} onChange={(e) => setLine(l.key, { installRate: Number(e.target.value) || 0 })} /></td>
+                            <td className="pt-2 text-right">{money(r2(l.qty * (l.supplyRate + l.installRate)), currency)}</td>
+                            <td className="pt-2"><button className="text-slate-400 hover:text-red-600" onClick={() => set({ lines: f.lines.filter((x) => x.key !== l.key) })}><Trash2 className="size-4" /></button></td>
+                          </tr>
+                        ))}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-2 text-xs text-slate-500">Recalculating keeps lines you added and the items and rates you changed. Quantities always come from the floors and the rules.</p>
+          </>
+        )}
+      </Card>
+      <Card title="Notes"><Textarea value={f.notes} onChange={(e) => set({ notes: e.target.value })} placeholder="Survey notes, client requirements…" /></Card>
+    </div>
+  );
+}
+
+// ═══════════════════════ quantity rules (Settings) ═══════════════════════
+
+type Rule = {
+  id: string; system: string; systemName: string; component: string; unit: string; basis: string; projectTypes: string[]; standards: string[]; roomTypes: string[];
+  perArea: number | null; qty: number; ofComponents: string[]; minPerRoom: number; itemId: string | null; sortOrder: number; active: boolean; notes: string | null;
+};
+const BASIS: Opt[] = [
+  { value: 'ROOM', label: 'Per room' }, { value: 'AREA', label: 'Per m² of each room' }, { value: 'FLOOR_AREA', label: 'Per m² of the floor' },
+  { value: 'FLOOR', label: 'Per floor' }, { value: 'ENTRY', label: 'Per entry / exit' }, { value: 'PROJECT', label: 'Once per project' }, { value: 'COMPONENT', label: 'Per unit of other components' },
+];
+
+function ruleText(r: Rule, roomLabel: (v: string) => string) {
+  const rooms = !r.roomTypes.length ? 'all rooms' : r.roomTypes.length > 6 ? `${r.roomTypes.length} room types (click to see)` : r.roomTypes.map(roomLabel).join(', ');
+  switch (r.basis) {
+    case 'ROOM': return `${fmtQty(r.qty)} per room — ${rooms}`;
+    case 'AREA': return `1 per ${fmtQty(r.perArea)} m² of each room${r.minPerRoom ? `, at least ${r.minPerRoom} per room` : ''} — ${rooms}`;
+    case 'FLOOR_AREA': return `1 per ${fmtQty(r.perArea)} m² of each floor${r.minPerRoom ? `, at least ${r.minPerRoom}` : ''} — ${rooms}`;
+    case 'FLOOR': return `${fmtQty(r.qty)} per floor`;
+    case 'ENTRY': return `${fmtQty(r.qty)} per entry / exit`;
+    case 'PROJECT': return `${fmtQty(r.qty)} per project`;
+    case 'COMPONENT': return r.qty < 1 ? `1 per ${fmtQty(Math.round(1 / r.qty))} × ${r.ofComponents.join(' + ')}` : `${fmtQty(r.qty)} per ${r.ofComponents.join(' + ')}`;
+    default: return r.basis;
+  }
+}
+
+export function QuantityRulesPage() {
+  const meta = useMeta();
+  const { can } = useAuth();
+  const [system, setSystem] = useState('');
+  const rules = useGet<Rule[]>('/estimation-rules', { system });
+  const [edit, setEdit] = useState<Partial<Rule> | null>(null);
+  const roomLabel = (v: string) => meta.data?.roomTypes.find((x) => x.value === v)?.label ?? v;
+  const del = useAction((rid: string) => api(`/estimation-rules/${rid}`, { method: 'DELETE' }), { success: 'Rule deleted', invalidate: [['/estimation-rules']] });
+  if (!meta.data) return <Spinner />;
+  return (
+    <div>
+      <PageHeader title="Quantity Rules" subtitle="How the quote generator turns floors and rooms into quantities. Rules for the same component add up."
+        actions={can('settings:edit') && <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEdit({ system: system || 'CCTV', unit: 'Nos', basis: 'ROOM', qty: 1, projectTypes: [], standards: [], roomTypes: [], ofComponents: [], minPerRoom: 0, active: true, sortOrder: 0 })}>Add rule</Button>} />
+      <Card pad={false}>
+        <div className="border-b border-slate-100 p-3"><Select className="w-72" value={system} placeholder="All systems" onChange={(e) => setSystem(e.target.value)} options={meta.data.systems.map((s) => ({ value: s.code, label: s.name }))} /></div>
+        <Table rows={rules.data} onRow={can('settings:edit') ? (r) => setEdit(r) : undefined} cols={[
+          { key: 'system', label: 'System', render: (r) => r.systemName },
+          { key: 'component', label: 'Component', render: (r) => <span className={cx('font-medium', !r.active && 'text-slate-400 line-through')}>{r.component}</span> },
+          { key: 'rule', label: 'Rule', render: (r) => <span className="text-xs">{ruleText(r, roomLabel)}</span> },
+          { key: 'unit', label: 'Unit' },
+          { key: 'applies', label: 'Applies to', render: (r) => <span className="text-xs">{[r.projectTypes.length ? r.projectTypes.map((p) => meta.data!.projectTypes.find((x) => x.value === p)?.label).join(', ') : 'All project types', r.standards.length ? r.standards.join(' / ') : 'all standards'].join(' · ')}</span> },
+          { key: 'notes', label: 'Notes', render: (r) => <span className="text-xs text-slate-500">{r.notes}</span> },
+          { key: 'x', label: '', render: (r) => can('settings:edit') && <button className="text-slate-400 hover:text-red-600" onClick={(e) => { e.stopPropagation(); if (confirm(`Delete the rule for ${r.component}?`)) del.mutate(r.id); }}><Trash2 className="size-4" /></button> },
+        ]} />
+      </Card>
+      {edit && <RuleModal rule={edit} meta={meta.data} onClose={() => setEdit(null)} />}
+    </div>
+  );
+}
+
+function Multi({ options, value, onChange }: { options: Opt[]; value: string[]; onChange: (v: string[]) => void }) {
+  return (
+    <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto rounded-md border border-slate-200 p-1.5">
+      {options.map((o) => {
+        const on = value.includes(o.value);
+        return <button type="button" key={o.value} onClick={() => onChange(on ? value.filter((x) => x !== o.value) : [...value, o.value])}
+          className={cx('rounded px-1.5 py-0.5 text-xs', on ? 'bg-brand-700 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200')}>{o.label}</button>;
+      })}
+    </div>
+  );
+}
+
+function RuleModal({ rule, meta, onClose }: { rule: Partial<Rule>; meta: Meta; onClose: () => void }) {
+  const [r, setR] = useState<Partial<Rule>>(rule);
+  const items = useItems();
+  const cat = meta.systems.find((s) => s.code === r.system)?.categoryId;
+  const set = (p: Partial<Rule>) => setR((x) => ({ ...x, ...p }));
+  const save = useAction(() => {
+    const body = { ...r, perArea: r.perArea || null, notes: r.notes || null, itemId: r.itemId || null };
+    return r.id ? api(`/estimation-rules/${r.id}`, { method: 'PUT', body }) : api('/estimation-rules', { body });
+  }, { success: 'Rule saved', invalidate: [['/estimation-rules']], onSuccess: onClose });
+  const byArea = r.basis === 'AREA' || r.basis === 'FLOOR_AREA';
+  return (
+    <Modal open onClose={onClose} wide title={r.id ? `Rule: ${r.component}` : 'New rule'} footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" loading={save.isPending} onClick={() => save.mutate(undefined)}>Save</Button></>}>
+      <div className="grid gap-3 md:grid-cols-3">
+        <Field label="System" required><Select value={r.system} onChange={(e) => set({ system: e.target.value, itemId: null })} options={meta.systems.map((s) => ({ value: s.code, label: s.name }))} /></Field>
+        <Field label="Component" required hint="Lines with the same component add up"><Input value={r.component ?? ''} onChange={(e) => set({ component: e.target.value })} /></Field>
+        <Field label="Unit"><Input value={r.unit ?? ''} onChange={(e) => set({ unit: e.target.value })} /></Field>
+        <Field label="Counted" required><Select value={r.basis} onChange={(e) => set({ basis: e.target.value })} options={BASIS} /></Field>
+        {byArea && <Field label="m² covered by one unit" required><Input type="number" step="0.1" value={r.perArea ?? ''} onChange={(e) => set({ perArea: e.target.value ? Number(e.target.value) : null })} /></Field>}
+        {byArea && <Field label={r.basis === 'AREA' ? 'At least per room' : 'At least per floor'}><Input type="number" min={0} value={r.minPerRoom ?? 0} onChange={(e) => set({ minPerRoom: Number(e.target.value) || 0 })} /></Field>}
+        {!byArea && <Field label={r.basis === 'COMPONENT' ? 'Quantity per unit (0.03125 = 1 per 32)' : 'Quantity'}><Input type="number" step="any" min={0} value={r.qty ?? 1} onChange={(e) => set({ qty: Number(e.target.value) })} /></Field>}
+        <Field label="Order"><Input type="number" value={r.sortOrder ?? 0} onChange={(e) => set({ sortOrder: Number(e.target.value) || 0 })} /></Field>
+      </div>
+      {r.basis === 'COMPONENT' && <Field className="mt-3" label="Follows these components (comma separated)" required><Input value={(r.ofComponents ?? []).join(', ')} onChange={(e) => set({ ofComponents: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} /></Field>}
+      {['ROOM', 'AREA', 'FLOOR_AREA', 'FLOOR'].includes(r.basis ?? '') && <div className="mt-3"><span className="label">Room types (none = all rooms)</span><Multi options={meta.roomTypes} value={r.roomTypes ?? []} onChange={(v) => set({ roomTypes: v })} /></div>}
+      <div className="mt-3 grid gap-3 md:grid-cols-2">
+        <div><span className="label">Project types (none = all)</span><Multi options={meta.projectTypes} value={r.projectTypes ?? []} onChange={(v) => set({ projectTypes: v })} /></div>
+        <div><span className="label">Design standards (none = all)</span><Multi options={meta.standards} value={r.standards ?? []} onChange={(v) => set({ standards: v })} /></div>
+      </div>
+      <div className="mt-3 grid gap-3 md:grid-cols-2">
+        <Field label="Default item" hint="Used when the chosen brand has no closer match"><Combo options={(items.data?.data ?? []).filter((i) => i.categoryId === cat).map((i) => ({ value: i.id, label: `${i.name}${i.brand ? ` — ${i.brand}` : ''}` }))} value={r.itemId} onChange={(v) => set({ itemId: v })} /></Field>
+        <Field label="Active"><Select value={r.active === false ? 'no' : 'yes'} onChange={(e) => set({ active: e.target.value === 'yes' })} options={[{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No (ignored)' }]} /></Field>
+      </div>
+      <Field className="mt-3" label="Notes"><Textarea value={r.notes ?? ''} onChange={(e) => set({ notes: e.target.value })} /></Field>
+    </Modal>
+  );
+}

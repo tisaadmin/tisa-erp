@@ -158,7 +158,7 @@ export async function ensureDefaultRules(db: DbOrTx) {
   await db.insert(estimationRules).values(DEFAULT_RULES.map((r, i) => ({
     system: r.system, component: r.component, unit: r.unit ?? 'Nos', basis: r.basis, roomTypes: r.rooms ?? [], perArea: r.perArea ?? null,
     qty: r.qty ?? 1, ofComponents: r.of ?? [], minPerRoom: r.min ?? 0, projectTypes: r.types ?? [], standards: r.standards ?? [],
-    notes: [r.notes, STARTING].filter(Boolean).join(' '), sortOrder: i,
+    notes: [r.notes ? `${r.notes}.` : null, STARTING].filter(Boolean).join(' '), sortOrder: i,
   })));
   return DEFAULT_RULES.length;
 }
@@ -285,6 +285,7 @@ export async function buildTakeoff(db: DbOrTx, t: {
   floors: TakeoffFloor[]; systems: string[]; projectType: string; designStandard: string; brands: Record<string, string>;
   currency: string; exchangeRate: number | null; lines?: TakeoffLine[];
 }) {
+  await ensureDefaultRules(db);
   const rules = await db.select().from(estimationRules).where(eq(estimationRules.active, true));
   const counted = countTakeoff({ floors: t.floors, systems: t.systems, projectType: t.projectType, standard: t.designStandard }, rules);
   const catIds = await systemCategoryIds(db);
@@ -314,7 +315,8 @@ export async function buildTakeoff(db: DbOrTx, t: {
         costRate: it ? Number(it.purchasePrice) || null : null, ruleIds: c.ruleIds,
       };
       if (!it) flags.push('NO_ITEM');
-      else if (t.brands[c.system] && (it.brand ?? '').toLowerCase() !== t.brands[c.system].toLowerCase()) flags.push('OTHER_BRAND');
+      else if (it.id !== c.itemId && componentScore(c.component, it) < 0.99) flags.push('CLOSEST_MATCH');
+      if (it && t.brands[c.system] && (it.brand ?? '').toLowerCase() !== t.brands[c.system].toLowerCase()) flags.push('OTHER_BRAND');
     }
     if (!line.supplyRate) flags.push('NO_RATE');
     if (t.currency !== 'INR' && !fx) flags.push('NO_EXCHANGE_RATE');

@@ -1,6 +1,6 @@
 import { RecordTeam } from '../components/RecordTeam';
 import { RecordLog } from '../components/RecordLog';
-import { FileDown, Pencil, Plus, Receipt, Truck, Upload } from 'lucide-react';
+import { Calculator, FileDown, Pencil, Plus, Receipt, Truck, Upload } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -59,6 +59,7 @@ export function QuotationsPage() {
   return (
     <div>
       <PageHeader title="Quotations" actions={can('quotations:create') && <>
+        <Link to="/takeoffs/new"><Button icon={<Calculator className="size-4" />}>Quote generator</Button></Link>
         <Link to="/quotations/import"><Button icon={<Upload className="size-4" />}>From Excel (final quote / BOQ)</Button></Link>
         <Link to="/quotations/boq"><Button icon={<Upload className="size-4" />}>Project quote (client BOQs)</Button></Link>
         <Link to="/quotations/new"><Button variant="primary" icon={<Plus className="size-4" />}>New quotation</Button></Link>
@@ -182,6 +183,8 @@ export function QuotationDetail() {
       <PageHeader log={<RecordLog entity="quotations" id={q.id} createdById={q.createdById} createdAt={q.createdAt} />} back="/quotations" title={<>{q.number} <Status s={q.status} /></>} subtitle={q.subject}
         actions={<>
           <Button icon={<FileDown className="size-4" />} onClick={() => openPdf(`/quotations/${q.id}/pdf`)}>PDF</Button>
+          {(q.takeoffId || q.systems?.length > 0) && <Button icon={<FileDown className="size-4" />} onClick={() => openPdf(`/quotations/${q.id}/proposal`)}>Proposal (A3)</Button>}
+          {q.takeoffId && <Link to={`/takeoffs/${q.takeoffId}`}><Button>Open takeoff</Button></Link>}
           {editable && can('quotations:edit') && <Link to={`/quotations/${q.id}/edit`}><Button>Edit</Button></Link>}
           {!['CONVERTED', 'REVISED'].includes(q.status) && can('quotations:edit') && <AdjustPricesButton q={q} />}
           {!['CONVERTED', 'REVISED'].includes(q.status) && can('quotations:create') && <Button loading={revise.isPending} onClick={() => revise.mutate(undefined)}>Create revision</Button>}

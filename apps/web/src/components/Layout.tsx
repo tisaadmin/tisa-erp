@@ -21,6 +21,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     { to: '/sites', label: 'Sites', icon: <MapPin />, perm: 'sites:view' },
   ] },
   { group: 'Sales', items: [
+    { to: '/takeoffs', label: 'Quote Generator', icon: <Calculator />, perm: 'quotations:view' },
     { to: '/quotations', label: 'Quotations', icon: <FileSignature />, perm: 'quotations:view' },
     { to: '/orders', label: 'Order Forms', icon: <ClipboardList />, perm: 'orders:view' },
     { to: '/accessories', label: 'Accessory Sheets', icon: <ListPlus />, perm: 'accessories:view' },
@@ -61,6 +62,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     { to: '/settings/fields', label: 'Forms & Fields', icon: <ListChecks />, perm: 'settings:view' },
     { to: '/settings/workflow', label: 'Workflow Rules', icon: <Workflow />, perm: 'settings:view' },
     { to: '/settings/costing', label: 'Costing Rates', icon: <Calculator />, perm: 'settings:view' },
+    { to: '/settings/quantity-rules', label: 'Quantity Rules', icon: <ListChecks />, perm: 'settings:view' },
     { to: '/settings/cleanup', label: 'Duplicates & Clean-up', icon: <GitMerge />, perm: 'records:delete' },
     { to: '/settings/test-data', label: 'Test Data & Numbering', icon: <Hash />, perm: 'records:delete' },
     { to: '/settings/import', label: 'Data Import', icon: <Upload />, perm: 'settings:edit' },

@@ -181,7 +181,7 @@ export function InventoryPage() {
     { name: 'brand', label: 'Brand' }, { name: 'model', label: 'Model / part code' },
     { name: 'sku', label: 'SKU (auto if blank)', createOnly: true }, { name: 'hsnSac', label: 'HSN / SAC' }, { name: 'unit', label: 'Unit', placeholder: 'Nos, Mtr, Box, Set, Job…' },
     { name: 'gstRate', label: 'GST %', type: 'select', options: [{ value: '0', label: '0%' }, { value: '5', label: '5%' }, { value: '12', label: '12%' }, { value: '18', label: '18%' }, { value: '28', label: '28%' }, { value: '40', label: '40%' }] },
-    { name: 'purchasePrice', label: 'Purchase price (₹)', type: 'number' }, { name: 'salePrice', label: 'Sale price (₹)', type: 'number' },
+    { name: 'purchasePrice', label: 'Purchase price (₹)', type: 'number' }, { name: 'salePrice', label: 'Sale price (₹)', type: 'number' }, { name: 'installPrice', label: 'Installation rate (₹)', type: 'number' },
     { name: 'reorderLevel', label: 'Reorder level', type: 'number' }, { name: 'warrantyMonths', label: 'Warranty (months)', type: 'number' },
     { name: 'location', label: 'Store location / rack' },
     { name: 'trackStock', label: 'Track stock', type: 'checkbox', hint: 'Off for services' }, { name: 'description', label: 'Description', type: 'textarea', span: 3 },
