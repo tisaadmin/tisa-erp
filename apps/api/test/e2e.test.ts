@@ -711,6 +711,37 @@ test('accessories: templates per item → sheet calculated from the order → su
   assert.ok(notes.data.some((n: any) => /Accessories (approved|sent back)/.test(n.title)));
 });
 
+test('accessories: an add-on list after the main list is approved, with its own approval; the main list stays as approved', async () => {
+  const acc0 = await ok('sales', 'GET', `/orders/${ctx.order.id}/accessories`);
+  assert.equal(acc0.sheet.status, 'APPROVED');
+  const mainLines = acc0.sheet.lines.length;
+  const add = await ok('sales', 'POST', `/orders/${ctx.order.id}/accessory-addon`, { notes: 'Extra items found at site' });
+  assert.equal(add.kind, 'ADDON'); assert.equal(add.seq, 2); assert.equal(add.status, 'DRAFT');
+  const again = await ok('sales', 'POST', `/orders/${ctx.order.id}/accessory-addon`);
+  assert.equal(again.id, add.id, 'one open add-on list at a time');
+  assert.equal((await call('sales', 'POST', `/accessory-sheets/${add.id}/recalculate`)).status, 400, 'an add-on list is filled by hand');
+  let s = await ok('sales', 'PUT', `/accessory-sheets/${add.id}`, { notes: 'Extra items found at site', lines: [{ description: 'Add-on PVC conduit 25 mm', unit: 'm', qty: 40, rate: 30 }] });
+  assert.equal(s.estimatedCost, 1200);
+  let acc = await ok('sales', 'GET', `/orders/${ctx.order.id}/accessories`);
+  assert.equal(acc.addons.length, 1);
+  assert.ok(!acc.toBuy.some((x: any) => /Add-on PVC/.test(x.description)), 'not counted until approved');
+  s = await ok('sales', 'POST', `/accessory-sheets/${add.id}/submit`);
+  const inbox = await ok('svc', 'GET', '/approvals/inbox');
+  assert.ok(JSON.stringify(inbox).includes('add-on list 2'));
+  s = await ok('svc', 'POST', `/accessory-sheets/${add.id}/decide`, { decision: 'APPROVE' });
+  assert.equal(s.status, 'APPROVED');
+  acc = await ok('sales', 'GET', `/orders/${ctx.order.id}/accessories`);
+  assert.equal(acc.sheet.status, 'APPROVED'); assert.equal(acc.sheet.lines.length, mainLines, 'the main list is untouched');
+  assert.ok(acc.toBuy.some((x: any) => /Add-on PVC/.test(x.description) && x.qty === 40), 'the approved add-on counts for buying');
+  const allowed = await ok('stores', 'GET', `/purchase-orders/allowed-items?salesOrderId=${ctx.order.id}`);
+  assert.ok(allowed.lines.some((l: any) => /addonpvc/.test(l.key) && l.qty === 40), 'and can go on a PO for the order');
+  const proj = await ok('sales', 'GET', `/projects/${ctx.order.id}`);
+  assert.ok(proj.accessories.some((a: any) => /Add-on PVC/.test(a.description)), 'and can be sent to site');
+  assert.equal(proj.accessoryAddons[0].seq, 2);
+  const next = await ok('sales', 'POST', `/orders/${ctx.order.id}/accessory-addon`);
+  assert.equal(next.seq, 3, 'the next add-on list');
+});
+
 test('clean-up: find duplicates, merge clients / sites / items (documents move over), delete only unused records; Super Admin only', async () => {
   // only "records:delete" (Super Admin) — Management doesn't have it
   assert.equal((await call('director', 'GET', '/records/duplicates?entity=clients')).status, 403);

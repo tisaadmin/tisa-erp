@@ -11,7 +11,7 @@ import { useAction, useGet, useItems, type Page, useListQuery } from '../lib/hoo
 
 type SheetLine = { id?: string; orderItemId: string | null; itemId: string | null; description: string; unit: string; qty: number; rate: number; source: 'TEMPLATE' | 'MANUAL'; remarks: string | null };
 type Sheet = {
-  id: string; number: string; status: string; notes: string | null; estimatedCost: number; createdAt: string; approvedAt: string | null; preparedById: string | null;
+  id: string; number: string; kind: 'MAIN' | 'ADDON'; seq: number; status: string; notes: string | null; estimatedCost: number; createdAt: string; approvedAt: string | null; preparedById: string | null;
   preparedBy: string | null; approvedBy: string | null; canApprove: boolean; lines: SheetLine[]; stock: Record<string, number>;
   log: { action: string; comment: string | null; createdAt: string; userName: string | null }[];
   order: { id: string; number: string; sourceRef: string | null; client: { id: string; name: string }; site: { id: string; name: string } | null; items: { id: string; description: string; qty: number; unit: string; itemId: string | null; sortOrder: number }[] };
@@ -35,7 +35,7 @@ export function AccessorySheetsPage() {
             options={[{ value: 'DRAFT', label: 'Draft' }, { value: 'SUBMITTED', label: 'Waiting for approval' }, { value: 'REJECTED', label: 'Sent back' }, { value: 'APPROVED', label: 'Approved' }]} />
         </div>
         <Table rows={list.data?.data} exportAs={{ name: 'accessory-sheets', path: '/accessory-sheets', query: q }} to={(r) => `/accessories/${r.id}`} empty="No accessory sheets yet — open an order and choose “Accessories”" cols={[
-          { key: 'number', label: 'Sheet' }, { key: 'order', label: 'Order', render: (r) => <>{r.orderNumber}{r.sourceRef && <div className="text-xs text-slate-400">{r.sourceRef.replace('FFH:', 'FFH ')}</div>}</> },
+          { key: 'number', label: 'Sheet', render: (r) => <>{r.number}{r.kind === 'ADDON' && <> <Badge t="violet">Add-on list {r.seq}</Badge></>}</> }, { key: 'order', label: 'Order', render: (r) => <>{r.orderNumber}{r.sourceRef && <div className="text-xs text-slate-400">{r.sourceRef.replace('FFH:', 'FFH ')}</div>}</> },
           { key: 'client', label: 'Client', render: (r) => r.clientName }, { key: 'lines', label: 'Lines', num: true },
           { key: 'cost', label: 'Est. cost', num: true, render: (r) => inr(r.estimatedCost) }, { key: 'date', label: 'Created', render: (r) => fmtDate(r.createdAt) },
           { key: 'status', label: 'Status', render: (r) => <Status s={r.status} /> },
@@ -49,7 +49,12 @@ export function AccessorySheetsPage() {
 // ═══════════════════════ On the order page ═══════════════════════
 
 /** Accessories card shown on an order: status of its sheet, or a button to start one. */
-type OrderAcc = { required: boolean; ready: boolean; sheet: null | { id: string; number: string; status: string; notes: string | null; estimatedCost: number; lines: { id: string; itemId: string | null; description: string; unit: string; qty: number; rate: number; inStock: number | null }[] }; toBuy: { description: string; qty: number }[] };
+type AccLine = { id: string; itemId: string | null; description: string; unit: string; qty: number; rate: number; inStock: number | null };
+type OrderAcc = {
+  required: boolean; ready: boolean; toBuy: { description: string; qty: number }[];
+  sheet: null | { id: string; number: string; status: string; notes: string | null; estimatedCost: number; lines: AccLine[] };
+  addons?: { id: string; number: string; seq: number; status: string; notes: string | null; estimatedCost: number; lines: AccLine[] }[];
+};
 
 /** The order's accessories & consumables list, shown as part of the order (internal cost — not billed to the client). */
 export function OrderAccessoriesCard({ orderId }: { orderId: string }) {
@@ -57,6 +62,7 @@ export function OrderAccessoriesCard({ orderId }: { orderId: string }) {
   const { can } = useAuth();
   const acc = useGet<OrderAcc>(`/orders/${orderId}/accessories`);
   const create = useAction(() => api(`/orders/${orderId}/accessory-sheet`, { method: 'POST' }), { invalidate: [['/accessory-sheets'], [`/orders/${orderId}/accessories`]], onSuccess: (s: any) => nav(`/accessories/${s.id}`) });
+  const addon = useAction(() => api(`/orders/${orderId}/accessory-addon`, { method: 'POST' }), { invalidate: [['/accessory-sheets'], [`/orders/${orderId}/accessories`]], onSuccess: (s: any) => nav(`/accessories/${s.id}`) });
   // how much of each accessory has gone to site on challans
   const proj = useGet<{ accessories: { key: string; sent: number }[] }>(`/projects/${orderId}`);
   const sentOf = (l: { itemId: string | null; description: string }) => {
@@ -67,11 +73,14 @@ export function OrderAccessoriesCard({ orderId }: { orderId: string }) {
   const d = acc.data;
   if (!d) return null;
   const s = d.sheet;
+  const addons = d.addons ?? [];
+  const openAddon = addons.find((a) => a.status !== 'APPROVED');
   return (
     <Card title={<span className="flex items-center gap-2">Accessories &amp; consumables {s && <Status s={s.status} />} <span className="text-xs font-normal text-slate-500">internal — not billed to the client</span></span>}
       actions={<div className="flex gap-2">
         {s && <Link to={`/accessories/${s.id}`}><Button size="sm">{['DRAFT', 'REJECTED'].includes(s.status) && can('accessories:edit') ? 'Edit list' : 'Open'}</Button></Link>}
         {!s && can('accessories:create') && <Button size="sm" variant="primary" loading={create.isPending} onClick={() => create.mutate(undefined)}>Work out accessories</Button>}
+        {s?.status === 'APPROVED' && can('accessories:create') && <Button size="sm" icon={<Plus className="size-3.5" />} loading={addon.isPending} onClick={() => addon.mutate(undefined)} title="Items needed after this list was approved go on an add-on list with its own approval">{openAddon ? `Open add-on list ${openAddon.seq}` : 'New add-on list'}</Button>}
         {d.ready && s?.status === 'APPROVED' && can('purchase_orders:create') && <Link to={`/purchase-orders/new?salesOrderId=${orderId}`}><Button size="sm" variant="primary">Raise PO</Button></Link>}
       </div>}>
       {d.required && !d.ready && (
@@ -87,11 +96,32 @@ export function OrderAccessoriesCard({ orderId }: { orderId: string }) {
               <thead><tr><th>Accessory / consumable</th><th className="text-right">Qty</th><th className="text-right">Sent to site</th><th className="text-right">In stock</th><th className="text-right">Est. cost</th></tr></thead>
               <tbody>
                 {s.lines.map((l) => { const snt = sentOf(l); return <tr key={l.id}><td>{l.description}</td><td className="num">{l.qty} {l.unit}</td><td className={`num ${snt == null ? '' : snt >= l.qty ? 'text-emerald-700' : snt > 0 ? 'text-amber-700' : 'text-slate-400'}`}>{snt ?? '—'}</td><td className="num">{l.inStock ?? '—'}</td><td className="num">{inr(l.qty * l.rate)}</td></tr>; })}
-                <tr><td colSpan={3} className="text-right font-medium">Estimated cost</td><td className="num font-medium">{inr(s.estimatedCost)}</td></tr>
+                <tr><td colSpan={4} className="text-right font-medium">Estimated cost</td><td className="num font-medium">{inr(s.estimatedCost)}</td></tr>
               </tbody>
             </table>
           </div>
         )}
+      {addons.map((a) => (
+        <div key={a.id} className="mt-4 border-t border-slate-100 pt-3">
+          <div className="mb-2 flex items-center gap-2 text-sm">
+            <span className="font-medium">Add-on list {a.seq}</span><span className="text-xs text-slate-500">{a.number}</span><Status s={a.status} />
+            {a.notes && <span className="truncate text-xs text-slate-500">{a.notes}</span>}
+            <Link className="ml-auto" to={`/accessories/${a.id}`}><Button size="sm" variant="ghost">{['DRAFT', 'REJECTED'].includes(a.status) && can('accessories:edit') ? 'Edit list' : 'Open'}</Button></Link>
+          </div>
+          {a.lines.length ? (
+            <div className="overflow-x-auto">
+              <table className="tbl">
+                <thead><tr><th>Accessory / consumable</th><th className="text-right">Qty</th><th className="text-right">Sent to site</th><th className="text-right">In stock</th><th className="text-right">Est. cost</th></tr></thead>
+                <tbody>
+                  {a.lines.map((l) => { const snt = a.status === 'APPROVED' ? sentOf(l) : null; return <tr key={l.id}><td>{l.description}</td><td className="num">{l.qty} {l.unit}</td><td className="num">{snt ?? '—'}</td><td className="num">{l.inStock ?? '—'}</td><td className="num">{inr(l.qty * l.rate)}</td></tr>; })}
+                  <tr><td colSpan={4} className="text-right font-medium">Estimated cost</td><td className="num font-medium">{inr(a.estimatedCost)}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          ) : <p className="text-sm text-slate-500">No items yet.</p>}
+          {a.status !== 'APPROVED' && <p className="mt-1 text-xs text-amber-700">Counts for buying and for site once it is approved.</p>}
+        </div>
+      ))}
       {s?.status === 'APPROVED' && <p className="mt-2 text-xs text-slate-500">{d.toBuy.length ? `${d.toBuy.length} line${d.toBuy.length > 1 ? 's' : ''} not covered by stock will be added to the next PO for this order.` : 'Stores already holds everything on this list.'}</p>}
     </Card>
   );
@@ -101,6 +131,7 @@ export function OrderAccessoriesCard({ orderId }: { orderId: string }) {
 
 export function AccessorySheetDetail() {
   const { id } = useParams();
+  const nav = useNavigate();
   const { can } = useAuth();
   const sheet = useGet<Sheet>(`/accessory-sheets/${id}`);
   const items = useItems();
@@ -116,6 +147,7 @@ export function AccessorySheetDetail() {
   const editable = !!s && ['DRAFT', 'REJECTED'].includes(s.status) && can('accessories:edit');
   const invalidate = [['/accessory-sheets'], [`/orders/${sheet.data?.order?.id}/accessories`]];
   const save = useAction(() => api(`/accessory-sheets/${id}`, { method: 'PUT', body: { notes, lines } }), { success: 'Saved', invalidate });
+  const addon = useAction(() => api(`/orders/${s?.order.id}/accessory-addon`, { method: 'POST' }), { invalidate, onSuccess: (x: any) => nav(`/accessories/${x.id}`) });
   const recalc = useAction(() => api(`/accessory-sheets/${id}/recalculate`, { method: 'POST' }), { success: 'Recalculated from the templates', invalidate });
   const submit = useAction(async () => { if (dirty) await api(`/accessory-sheets/${id}`, { method: 'PUT', body: { notes, lines } }); return api(`/accessory-sheets/${id}/submit`, { method: 'POST' }); }, { success: 'Submitted for approval', invalidate });
   const act = useAction(() => decide === 'REOPEN'
@@ -142,10 +174,10 @@ export function AccessorySheetDetail() {
 
   return (
     <div className="space-y-4">
-      <PageHeader log={<RecordLog entity="accessory-sheets" id={s.id} createdById={s.preparedById} createdAt={s.createdAt} />} back="/accessories" title={<>{s.number} <Status s={s.status} /></>}
-        subtitle={<>Accessories for <Link className="text-brand-700" to={`/orders/${s.order.id}`}>{s.order.number}</Link>{s.order.sourceRef && ` (${s.order.sourceRef.replace('FFH:', 'FFH SO ')})`} · {s.order.client.name}{s.order.site && ` · ${s.order.site.name}`}</>}
+      <PageHeader log={<RecordLog entity="accessory-sheets" id={s.id} createdById={s.preparedById} createdAt={s.createdAt} />} back="/accessories" title={<>{s.number} {s.kind === 'ADDON' && <Badge t="violet">Add-on list {s.seq}</Badge>} <Status s={s.status} /></>}
+        subtitle={<>{s.kind === 'ADDON' ? 'Add-on accessories for' : 'Accessories for'} <Link className="text-brand-700" to={`/orders/${s.order.id}`}>{s.order.number}</Link>{s.order.sourceRef && ` (${s.order.sourceRef.replace('FFH:', 'FFH SO ')})`} · {s.order.client.name}{s.order.site && ` · ${s.order.site.name}`}</>}
         actions={<>
-          {editable && <Button icon={<RefreshCw className="size-4" />} loading={recalc.isPending} onClick={() => { if (!dirty || confirm('Recalculate from the templates? Unsaved changes to template lines will be replaced; lines you added are kept.')) recalc.mutate(undefined); }}>Recalculate</Button>}
+          {editable && s.kind !== 'ADDON' && <Button icon={<RefreshCw className="size-4" />} loading={recalc.isPending} onClick={() => { if (!dirty || confirm('Recalculate from the templates? Unsaved changes to template lines will be replaced; lines you added are kept.')) recalc.mutate(undefined); }}>Recalculate</Button>}
           {editable && <Button disabled={!dirty} loading={save.isPending} onClick={() => save.mutate(undefined)}>Save</Button>}
           {editable && !lines.length && !notes.trim() && <span className="self-center text-xs text-amber-700">Write why none are needed in Notes (below) to submit</span>}
           {editable && <Button variant="primary" disabled={!lines.length && !notes.trim()} title={!lines.length && !notes.trim() ? 'Write the reason no accessories are needed in Notes first' : undefined} loading={submit.isPending} onClick={() => submit.mutate(undefined)}>{lines.length ? 'Submit for approval' : 'Submit: no accessories needed'}</Button>}
@@ -156,6 +188,7 @@ export function AccessorySheetDetail() {
           {s.status === 'SUBMITTED' && !s.canApprove && <span className="text-sm text-slate-500">Waiting for approval{s.preparedById && can('accessories:approve') ? ' by someone other than the preparer' : ''}</span>}
           {s.status === 'APPROVED' && can('purchase_orders:create') && <Link to={`/purchase-orders/new?salesOrderId=${s.order.id}&accessorySheetId=${s.id}`}><Button icon={<ShoppingCart className="size-4" />}>Raise PO for shortfall</Button></Link>}
           {s.status === 'APPROVED' && can('accessories:approve') && <Button icon={<Undo2 className="size-4" />} onClick={() => setDecide('REOPEN')}>Reopen</Button>}
+          {s.status === 'APPROVED' && can('accessories:create') && <Button icon={<Plus className="size-4" />} loading={addon.isPending} onClick={() => addon.mutate(undefined)} title="Items needed now go on a new list with its own approval; this list stays as approved">New add-on list</Button>}
         </>} />
 
       <div className="grid gap-4 lg:grid-cols-3">
@@ -206,7 +239,8 @@ export function AccessorySheetDetail() {
         </Card>
       ))}
       {!lines.length && !editable && <Card><p className="text-sm text-slate-500">No accessories on this sheet.</p></Card>}
-      {!lines.length && editable && <p className="text-sm text-slate-500">None of this order's items has an accessory template yet. Add accessories by hand, or set up <Link className="text-brand-700 underline" to="/accessories/templates">accessory templates</Link> and press Recalculate. If this order truly needs none, write the reason in Notes and submit.</p>}
+      {!lines.length && editable && s.kind === 'ADDON' && <p className="text-sm text-slate-500">Add the items needed after the main list was approved (Add accessory, above), then submit this add-on list for approval. The approved main list is not changed.</p>}
+      {!lines.length && editable && s.kind !== 'ADDON' && <p className="text-sm text-slate-500">None of this order's items has an accessory template yet. Add accessories by hand, or set up <Link className="text-brand-700 underline" to="/accessories/templates">accessory templates</Link> and press Recalculate. If this order truly needs none, write the reason in Notes and submit.</p>}
 
       <Card title="Notes">{editable ? <Textarea rows={3} value={notes} onChange={(e) => { setNotes(e.target.value); setDirty(true); }} /> : <p className="whitespace-pre-wrap text-sm">{s.notes || '—'}</p>}</Card>
 

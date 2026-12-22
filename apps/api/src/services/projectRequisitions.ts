@@ -6,6 +6,7 @@
  *    internal (→ accessories & consumables list); excess is held until an approver decides;
  *  - only covered + approved quantities can be converted to a PO / delivery challan (the order's caps apply).
  */
+import { isAddon, mainSheet } from './accessoryLists';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { DbOrTx } from '../db';
 import { accessorySheetLines, accessorySheets, items, orderQtyRequests, quotationItems, quotations, requisitionItems, requisitions, salesOrderItems, salesOrders } from '../db/schema';
@@ -107,12 +108,15 @@ export async function decideExcess(tx: DbOrTx, requisitionId: string, decisions:
     result.orderQty = order.number;
   }
   if (toAccessory.length) {
-    let sheet = (await tx.query.accessorySheets.findMany({ where: eq(accessorySheets.orderId, order.id), orderBy: [desc(accessorySheets.createdAt)] }))
-      .sort((a, b) => Number(b.status === 'APPROVED') - Number(a.status === 'APPROVED')).find((s) => s.status !== 'REJECTED');
+    // an approved main list stays as it was: the extra goes on an add-on list, approved with this decision
+    const all = await tx.query.accessorySheets.findMany({ where: eq(accessorySheets.orderId, order.id), orderBy: [desc(accessorySheets.createdAt)] });
+    const main = mainSheet(all);
+    let sheet = main && main.status !== 'APPROVED' ? main : undefined;
     if (!sheet) {
+      const seq = main ? Math.max(1, ...all.filter(isAddon).map((x) => x.seq)) + 1 : 1;
       [sheet] = await tx.insert(accessorySheets).values({
         number: await nextNumber(tx, 'ACCESSORY'), orderId: order.id, preparedById: userId, status: 'APPROVED', approvedById: userId, approvedAt: new Date(),
-        notes: `Created from requisition ${r.number}`,
+        kind: main ? 'ADDON' : 'MAIN', seq, notes: `Created from requisition ${r.number}`,
       }).returning();
     }
     const ids = toAccessory.map((i) => i.itemId).filter((x): x is string => !!x);

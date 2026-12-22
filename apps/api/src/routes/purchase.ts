@@ -19,6 +19,7 @@ import { lineSchema, priceLines } from '../services/lines';
 import { postStock } from '../services/stock';
 import { sendPdf } from './sales';
 
+import { liveSheets, mainSheet } from '../services/accessoryLists';
 import { accessoriesRequiredFor, enforceRule, workflowRules } from '../services/workflow';
 import type { AuthUser } from '../middleware/auth';
 
@@ -26,7 +27,7 @@ import type { AuthUser } from '../middleware/auth';
 async function requireAccessoryList(orderId: string, user: AuthUser) {
   const order = await db.query.salesOrders.findFirst({ where: eq(salesOrders.id, orderId), columns: { number: true, sourceRef: true, createdAt: true } });
   if (!order || !accessoriesRequiredFor(order)) return;
-  const sheet = await db.query.accessorySheets.findFirst({ where: eq(accessorySheets.orderId, orderId), columns: { status: true } });
+  const sheet = mainSheet(await db.query.accessorySheets.findMany({ where: eq(accessorySheets.orderId, orderId), columns: { status: true, kind: true, createdAt: true } }));
   if (sheet?.status === 'APPROVED') return;
   await enforceRule('poRequiresAccessories', user, `${order.number} needs an approved accessories & consumables list before material can be ordered — ${sheet ? `the list is ${sheet.status.toLowerCase().replace('_', ' ')}; get it approved` : 'open the order → Accessories & consumables → Work out accessories, then submit it for approval'}`);
 }
@@ -39,9 +40,9 @@ export async function orderPurchasable(orderId: string, excludePoId?: string) {
   const order = await db.query.salesOrders.findFirst({ where: eq(salesOrders.id, orderId), columns: { id: true, number: true }, with: { items: true } });
   if (!order) throw badRequest('Order not found');
   const sheets = await db.query.accessorySheets.findMany({ where: eq(accessorySheets.orderId, orderId), with: { lines: true } });
-  const sheet = sheets.find((x) => x.status === 'APPROVED') ?? sheets.find((x) => x.status !== 'REJECTED');
+  // the main accessories list and any approved add-on lists
   const need = new Map<string, { qty: number; description: string; itemId: string | null }>();
-  for (const l of [...order.items, ...(sheet?.lines ?? [])]) {
+  for (const l of [...order.items, ...liveSheets(sheets).flatMap((s) => s.lines)]) {
     const k = lineKey(l);
     if (!k) continue;
     const cur = need.get(k);

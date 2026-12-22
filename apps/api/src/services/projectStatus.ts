@@ -6,6 +6,7 @@
  *  - the deliveries (challans) and the requisitions raised for the site.
  */
 import { and, desc, eq, inArray, isNotNull, ne, or } from 'drizzle-orm';
+import { isAddon, liveSheets, mainSheet } from './accessoryLists';
 import type { DbOrTx } from '../db';
 import { accessorySheets, deliveryChallans, projectMembers, requisitions, salesOrderItems, salesOrders, tickets } from '../db/schema';
 import { notFound } from '../lib/http';
@@ -37,9 +38,10 @@ export async function projectMaterialStatus(db: DbOrTx, orderId: string) {
 
   // accessories & consumables: the approved list (else the latest one not rejected)
   const sheets = await db.query.accessorySheets.findMany({ where: eq(accessorySheets.orderId, orderId), with: { lines: true }, orderBy: [desc(accessorySheets.createdAt)] });
-  const sheet = sheets.find((s) => s.status === 'APPROVED') ?? sheets.find((s) => s.status !== 'REJECTED') ?? null;
+  // the main list and any approved add-on lists
+  const sheet = mainSheet(sheets) ?? null;
   const need = new Map<string, { key: string; itemId: string | null; description: string; unit: string; required: number }>();
-  for (const l of sheet?.lines ?? []) {
+  for (const l of liveSheets(sheets).flatMap((x) => x.lines)) {
     const k = materialKey(l);
     const cur = need.get(k);
     need.set(k, { key: k, itemId: l.itemId, description: cur?.description ?? l.description, unit: l.unit, required: r3((cur?.required ?? 0) + Number(l.qty)) });
@@ -66,6 +68,7 @@ export async function projectMaterialStatus(db: DbOrTx, orderId: string) {
     },
     orderItems,
     accessories, accessorySheet: sheet ? { id: sheet.id, number: sheet.number, status: sheet.status } : null,
+    accessoryAddons: sheets.filter((x) => isAddon(x) && x.status !== 'REJECTED').map((x) => ({ id: x.id, number: x.number, seq: x.seq, status: x.status })),
     deliveries: dcs.map((dc) => ({
       id: dc.id, number: dc.number, date: dc.date, status: dc.status, type: dc.type, viaRequisition: !dc.orderId,
       items: dc.items.map((i) => ({ description: i.description, qty: i.qty, unit: i.unit, kind: i.orderItemId ? 'ORDER' : dc.orderId ? 'ACCESSORY' : 'REQUISITION' })),
@@ -107,9 +110,8 @@ export async function projectSummaries(db: DbOrTx, ids: string[]) {
   const pct = (a: number, b: number) => (a ? Math.round((b / a) * 100) : null);
   return orders.map((o) => {
     const own = sheets.filter((x) => x.orderId === o.id);
-    const sheet = own.find((x) => x.status === 'APPROVED') ?? own.find((x) => x.status !== 'REJECTED');
     const need = new Map<string, number>();
-    for (const l of sheet?.lines ?? []) need.set(materialKey(l), (need.get(materialKey(l)) ?? 0) + Number(l.qty));
+    for (const l of liveSheets(own).flatMap((x) => x.lines)) need.set(materialKey(l), (need.get(materialKey(l)) ?? 0) + Number(l.qty));
     const sent = new Map<string, number>();
     for (const dc of dcs.filter((x) => x.orderId === o.id && wentOut(x))) for (const i of dc.items) if (!i.orderItemId) sent.set(materialKey(i), (sent.get(materialKey(i)) ?? 0) + Number(i.qty));
     const accReq = [...need.values()].reduce((s, v) => s + v, 0);

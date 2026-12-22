@@ -673,6 +673,10 @@ export const accessorySheets = pgTable('accessory_sheets', {
   number: text().notNull().unique(),
   orderId: text().notNull().references(() => salesOrders.id),
   status: text().notNull().default('DRAFT'), // DRAFT, SUBMITTED, APPROVED, REJECTED
+  /** MAIN: the order's accessories list. ADDON: a later list for items needed after it was approved, with its own approval */
+  kind: text().notNull().default('MAIN'),
+  /** 1 for the main list; add-on lists are 2, 3 … per order */
+  seq: integer().notNull().default(1),
   notes: text(),
   preparedById: text(),
   approvedById: text(),

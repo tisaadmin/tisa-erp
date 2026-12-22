@@ -4,6 +4,7 @@ import { money } from '../lib/gst';
  * POs, quotations (low margin), GRNs / challans over the PO / order, order quantity requests, accessories lists,
  * requisitions, expense claims and leave. Each item says how to approve it and how to send it back.
  */
+import { isAddon } from '../services/accessoryLists';
 import { getCompany } from '../services/company';
 import { Router } from 'express';
 import { and, asc, desc, eq, inArray, isNull, ne, or, type SQL } from 'drizzle-orm';
@@ -148,7 +149,7 @@ r.get('/approvals/inbox', async (req, res) => {
       with: { order: { columns: { number: true }, with: { client: { columns: { name: true } } } }, lines: true } });
     await names(rows.map((x) => x.preparedById));
     for (const x of rows) out.push({
-      kind: 'ACCESSORY_SHEET', id: x.id, number: x.number, title: `Accessories list ${x.number} — ${x.order.number}`, amount: null, date: x.createdAt, by: nameOf.get(x.preparedById ?? '') ?? null,
+      kind: 'ACCESSORY_SHEET', id: x.id, number: x.number, title: `Accessories ${isAddon(x) ? `add-on list ${x.seq}` : 'list'} ${x.number} — ${x.order.number}`, amount: null, date: x.createdAt, by: nameOf.get(x.preparedById ?? '') ?? null,
       sub: x.order.client?.name ?? '', note: null, lines: x.lines.slice(0, 10).map((l) => `${l.description} — ${fmtQty(l.qty)} ${l.unit}`), link: `/accessories/${x.id}`,
       approve: { label: 'Approve', path: `/accessory-sheets/${x.id}/decide`, body: { decision: 'APPROVE' } },
       reject: { label: 'Send back', path: `/accessory-sheets/${x.id}/decide`, body: { decision: 'REJECT' }, field: 'comment', required: true },

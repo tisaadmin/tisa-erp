@@ -4,6 +4,7 @@
  *  - Sheets: per order, the accessories needed to execute it — calculated from the templates × order quantities,
  *    edited, submitted and approved. Internal cost only: the client's order and bills are not changed.
  */
+import { isAddon, liveSheets, mainSheet, sheetTitle } from '../services/accessoryLists';
 import { Router } from 'express';
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
@@ -139,7 +140,7 @@ r.get('/accessory-sheets', requirePerm('accessories:view'), async (req, res) => 
   ];
   const where = and(...conds.filter(Boolean));
   const base = db.select({
-    id: accessorySheets.id, number: accessorySheets.number, status: accessorySheets.status, estimatedCost: accessorySheets.estimatedCost, createdAt: accessorySheets.createdAt,
+    id: accessorySheets.id, number: accessorySheets.number, kind: accessorySheets.kind, seq: accessorySheets.seq, status: accessorySheets.status, estimatedCost: accessorySheets.estimatedCost, createdAt: accessorySheets.createdAt,
     approvedAt: accessorySheets.approvedAt, orderId: salesOrders.id, orderNumber: salesOrders.number, sourceRef: salesOrders.sourceRef, clientName: clients.name,
     lines: sql<number>`(select count(*)::int from ${accessorySheetLines} where ${accessorySheetLines.sheetId} = ${accessorySheets.id})`,
   }).from(accessorySheets).innerJoin(salesOrders, eq(salesOrders.id, accessorySheets.orderId)).innerJoin(clients, eq(clients.id, salesOrders.clientId));
@@ -150,9 +151,9 @@ r.get('/accessory-sheets', requirePerm('accessories:view'), async (req, res) => 
   res.json({ data, total: n });
 });
 
-/** Create the order's accessory sheet, pre-filled from the templates (one sheet per order). */
+/** Create the order's main accessory sheet, pre-filled from the templates (one main sheet per order). */
 r.post('/orders/:id/accessory-sheet', requirePerm('accessories:create'), async (req, res) => {
-  const existing = await db.query.accessorySheets.findFirst({ where: eq(accessorySheets.orderId, req.params.id) });
+  const existing = (await db.query.accessorySheets.findMany({ where: eq(accessorySheets.orderId, req.params.id), orderBy: [desc(accessorySheets.createdAt)] })).find((x) => !isAddon(x));
   if (existing) return res.json({ ...existing, existing: true });
   const sheet = await db.transaction(async (tx) => {
     const order = await tx.query.salesOrders.findFirst({ where: eq(salesOrders.id, req.params.id) });
@@ -167,6 +168,29 @@ r.post('/orders/:id/accessory-sheet', requirePerm('accessories:create'), async (
 });
 
 /**
+ * An add-on list: items needed after the main list was approved. It starts empty, is filled by hand and goes for approval
+ * on its own; the approved main list is not touched. One add-on list is open (not yet approved) at a time.
+ */
+r.post('/orders/:id/accessory-addon', requirePerm('accessories:create'), async (req, res) => {
+  const d = z.object({ notes: z.string().trim().max(2000).nullish() }).parse(req.body ?? {});
+  const sheet = await db.transaction(async (tx) => {
+    const order = await tx.query.salesOrders.findFirst({ where: eq(salesOrders.id, req.params.id), columns: { id: true, status: true } });
+    if (!order) throw notFound('Order');
+    if (order.status === 'CANCELLED') throw badRequest('The order is cancelled');
+    const sheets = await tx.query.accessorySheets.findMany({ where: eq(accessorySheets.orderId, order.id) });
+    const main = mainSheet(sheets);
+    if (main?.status !== 'APPROVED') throw badRequest(main ? 'The main accessories list is not approved yet: add the items to it instead' : 'Work out the main accessories list for this order first');
+    const open = sheets.find((x) => isAddon(x) && ['DRAFT', 'SUBMITTED', 'REJECTED'].includes(x.status) && !(x.notes ?? '').startsWith('Merged into'));
+    if (open) return { ...open, existing: true };
+    const seq = Math.max(1, ...sheets.filter(isAddon).map((x) => x.seq)) + 1;
+    const [s] = await tx.insert(accessorySheets).values({ number: await nextNumber(tx, 'ACCESSORY'), orderId: order.id, kind: 'ADDON', seq, preparedById: req.user.id, notes: d.notes || null }).returning();
+    return s;
+  });
+  if (!('existing' in sheet)) audit(req, 'create', 'accessory_sheet', sheet.id, { orderId: req.params.id, addon: sheet.seq });
+  res.status('existing' in sheet ? 200 : 201).json(sheet);
+});
+
+/**
  * The order's accessories & consumables list as part of the order: whether it is required before material can be ordered,
  * its lines (internal cost — not billed to the client), and what to buy (required − in stock) for the PO.
  */
@@ -175,13 +199,16 @@ r.get('/orders/:id/accessories', requirePerm('orders:view'), async (req, res) =>
   if (!order) throw notFound('Order');
   const rules = await workflowRules();
   const required = rules.poRequiresAccessories && accessoriesRequiredFor(order);
-  const s = await db.query.accessorySheets.findFirst({ where: eq(accessorySheets.orderId, order.id), with: { lines: { orderBy: [asc(accessorySheetLines.sortOrder)] } } });
-  if (!s) return res.json({ required, ready: !required, sheet: null, toBuy: [] });
-  const itemIds = [...new Set(s.lines.map((l) => l.itemId).filter((x): x is string => !!x))];
+  const all = await db.query.accessorySheets.findMany({ where: eq(accessorySheets.orderId, order.id), with: { lines: { orderBy: [asc(accessorySheetLines.sortOrder)] } } });
+  const s = mainSheet(all);
+  if (!s) return res.json({ required, ready: !required, sheet: null, addons: [], toBuy: [] });
+  const addons = all.filter((x) => isAddon(x) && !(x.status === 'REJECTED' && (x.notes ?? '').startsWith('Merged into'))).sort((a, b) => a.seq - b.seq);
+  const itemIds = [...new Set([s, ...addons].flatMap((x) => x.lines).map((l) => l.itemId).filter((x): x is string => !!x))];
   const stock = await onHand(db, itemIds);
   // to buy: per stock item, total required minus what stores already holds; free-text lines as they are
   const per = new Map<string, { itemId: string | null; description: string; unit: string; qty: number; rate: number }>();
-  for (const l of s.lines) {
+  // to buy: the main list and the approved add-on lists
+  for (const l of liveSheets(all).flatMap((x) => x.lines)) {
     const k = l.itemId ?? `line:${l.id}`;
     const x = per.get(k) ?? { itemId: l.itemId, description: l.description, unit: l.unit, qty: 0, rate: l.rate };
     x.qty = r3(x.qty + l.qty); per.set(k, x);
@@ -191,6 +218,10 @@ r.get('/orders/:id/accessories', requirePerm('orders:view'), async (req, res) =>
     required, ready: !required || s.status === 'APPROVED',
     sheet: { id: s.id, number: s.number, status: s.status, notes: s.notes, estimatedCost: s.estimatedCost, approvedAt: s.approvedAt,
       lines: s.lines.map((l) => ({ id: l.id, itemId: l.itemId, description: l.description, unit: l.unit, qty: l.qty, rate: l.rate, inStock: l.itemId ? stock.get(l.itemId) ?? 0 : null })) },
+    addons: addons.map((a) => ({
+      id: a.id, number: a.number, seq: a.seq, status: a.status, notes: a.notes, estimatedCost: a.estimatedCost, approvedAt: a.approvedAt,
+      lines: a.lines.map((l) => ({ id: l.id, itemId: l.itemId, description: l.description, unit: l.unit, qty: l.qty, rate: l.rate, inStock: l.itemId ? stock.get(l.itemId) ?? 0 : null })),
+    })),
     toBuy: s.status === 'APPROVED' ? toBuy : [],
   });
 });
@@ -237,6 +268,7 @@ r.put('/accessory-sheets/:id', requirePerm('accessories:edit'), async (req, res)
 r.post('/accessory-sheets/:id/recalculate', requirePerm('accessories:edit'), async (req, res) => {
   const sheet = await loadSheet(req.params.id);
   if (!editable(sheet.status)) throw badRequest('Only a draft or sent-back sheet can be recalculated');
+  if (isAddon(sheet)) throw badRequest('An add-on list is filled by hand: the templates are already on the main list');
   await db.transaction(async (tx) => {
     const manual = sheet.lines.filter((l) => l.source === 'MANUAL').map(({ id: _i, sheetId: _s, sortOrder: _o, ...l }) => l);
     await saveLines(tx, sheet.id, [...(await templateLines(tx, sheet.orderId)), ...manual]);
@@ -267,7 +299,7 @@ r.post('/accessory-sheets/:id/submit', requirePerm('accessories:edit'), async (r
     return res.json(await loadSheet(sheet.id));
   }
   await notifyPermission('accessories:approve', {
-    title: `Accessories for ${sheet.order.number} need approval`, body: `${sheet.number} · ${sheet.order.client.name} · ${sheet.lines.length} lines`,
+    title: `Accessories for ${sheet.order.number} need approval`, body: `${sheetTitle(sheet)} · ${sheet.order.client.name} · ${sheet.lines.length} lines`,
     type: 'APPROVAL', link: `/accessories/${sheet.id}`, entityType: 'ACCESSORY_SHEET', entityId: sheet.id,
   }, req.user.id);
   res.json(await loadSheet(sheet.id));
@@ -286,7 +318,7 @@ r.post('/accessory-sheets/:id/decide', requirePerm('accessories:approve'), async
   });
   await notifyUsers([sheet.preparedById], {
     title: d.decision === 'APPROVE' ? `Accessories approved for ${sheet.order.number}` : `Accessories sent back for ${sheet.order.number}`,
-    body: d.comment ?? sheet.number, type: 'APPROVAL', link: `/accessories/${sheet.id}`, entityType: 'ACCESSORY_SHEET', entityId: sheet.id,
+    body: d.comment ?? sheetTitle(sheet), type: 'APPROVAL', link: `/accessories/${sheet.id}`, entityType: 'ACCESSORY_SHEET', entityId: sheet.id,
   }, req.user.id);
   if (d.decision === 'APPROVE') {
     await notifyPermission('purchase_orders:create', {

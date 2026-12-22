@@ -3,6 +3,7 @@
  * against them (POs, delivery challans, invoices, accessory lists, tickets, requisitions, project team).
  * Delivered / installed / billed progress travels with each line. The merged orders are marked MERGED.
  */
+import { isAddon } from './accessoryLists';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Tx } from '../db';
 import {
@@ -52,7 +53,8 @@ export async function mergeOrders(tx: Tx, targetId: string, sourceIds: string[],
   }
   // accessories & consumables: one list for the project — lines of the other lists join the target's list
   const sheets = await tx.query.accessorySheets.findMany({ where: inArray(accessorySheets.orderId, [target.id, ...ids]) });
-  const live = sheets.filter((x) => x.status !== 'REJECTED');
+  const live = sheets.filter((x) => x.status !== 'REJECTED' && !isAddon(x));
+  await moveAddons(tx, sheets, target.id);
   const keep = live.find((x) => x.orderId === target.id && x.status === 'APPROVED') ?? live.find((x) => x.orderId === target.id)
     ?? live.find((x) => x.status === 'APPROVED') ?? live[0];
   if (keep) {
@@ -159,7 +161,8 @@ export async function absorbOrders(tx: Tx, targetId: string, sourceIds: string[]
 
   // one accessories & consumables list for the project: this order's (or a new one), plus the old orders' lists and the chosen lines
   const sheets = await tx.query.accessorySheets.findMany({ where: inArray(accessorySheets.orderId, [target.id, ...ids]) });
-  const live = sheets.filter((x) => x.status !== 'REJECTED');
+  const live = sheets.filter((x) => x.status !== 'REJECTED' && !isAddon(x));
+  await moveAddons(tx, sheets, target.id);
   let keep = live.find((x) => x.orderId === target.id && x.status === 'APPROVED') ?? live.find((x) => x.orderId === target.id) ?? live.find((x) => x.status === 'APPROVED') ?? live[0];
   let sheetCreated = false;
   if (!keep && accLines.length) {
@@ -223,3 +226,10 @@ export async function absorbOrders(tx: Tx, targetId: string, sourceIds: string[]
 
 /** Everything the merge would do, worked out on the real data and then rolled back. */
 export class PreviewRollback extends Error { constructor(public result: unknown) { super('preview'); } }
+
+/** Add-on accessories lists of merged orders move to the target order as they are, numbered after the target's own. */
+async function moveAddons(tx: Tx, sheets: (typeof accessorySheets.$inferSelect)[], targetId: string) {
+  const addons = sheets.filter(isAddon).sort((a, b) => Number(b.orderId === targetId) - Number(a.orderId === targetId) || +a.createdAt - +b.createdAt);
+  let seq = 1;
+  for (const a of addons) await tx.update(accessorySheets).set({ orderId: targetId, seq: ++seq }).where(eq(accessorySheets.id, a.id));
+}
